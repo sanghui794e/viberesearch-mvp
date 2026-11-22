@@ -3653,6 +3653,46 @@ export default function G60gyeDemoPage() {
 
       </div>
 
+      {/* 🛵 진행 중인 주문이 있을 때 메뉴판(1단계) 하단에 항상 고정되는 실시간 안심 배너 */}
+      {currentStep === 1 && (currentOrderState || recentOrder) && 
+        ((currentOrderState?.status || recentOrder?.status) !== 'done' && (currentOrderState?.status || recentOrder?.status) !== 'cancelled') && (
+        <div className={`fixed ${cart.length > 0 ? 'bottom-20' : 'bottom-4'} left-1/2 -translate-x-1/2 w-[calc(100%-2rem)] max-w-md z-40 transition-all`}>
+          <div 
+            onClick={() => {
+              const target = currentOrderState || recentOrder;
+              if (target) {
+                setCurrentOrderId(target.id);
+                setCurrentOrderState(target);
+              }
+              setCurrentStep(3);
+            }}
+            className="w-full bg-gradient-to-r from-emerald-950 via-zinc-900 to-emerald-950 border-2 border-emerald-500 hover:border-emerald-400 rounded-2xl p-3.5 shadow-2xl flex items-center justify-between cursor-pointer transition-all active:scale-95 ring-2 ring-emerald-500/30"
+          >
+            <div className="flex items-center gap-2.5">
+              <span className="relative flex h-3 w-3">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500"></span>
+              </span>
+              <div>
+                <div className="text-xs font-black text-white flex items-center gap-1.5">
+                  <span>🛵 치킨이 맛있게 준비 중입니다!</span>
+                  <span className="text-[10px] text-emerald-400 font-bold bg-emerald-950 px-1.5 py-0.5 rounded border border-emerald-800">
+                    {(currentOrderState?.status || recentOrder?.status) === 'cooking' ? '조리 중' : '접수 완료'}
+                  </span>
+                </div>
+                <div className="text-[10px] text-slate-300 font-medium mt-0.5">
+                  도착/수령 예정: <span className="text-amber-400 font-bold">{currentOrderState?.targetPickupTime || recentOrder?.targetPickupTime || currentOrderState?.pickupTime || recentOrder?.pickupTime || '조리 중'}</span>
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1 text-xs font-extrabold text-emerald-400 bg-emerald-900/60 px-3 py-1.5 rounded-xl border border-emerald-700 shrink-0">
+              <span>내 주문서</span>
+              <span>➔</span>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* FLOAT BOTTOM SLIDING CART SHEET */}
       {currentStep === 1 && cart.length > 0 && (
         <div className="fixed bottom-0 left-0 right-0 z-50 border-t border-[#3d2c27] bg-[#1a1210] shadow-2xl animate-fade-in">

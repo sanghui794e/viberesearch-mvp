@@ -2405,6 +2405,17 @@ export default function KitchenDashboardPage() {
                               </button>
                             </div>
 
+                            {/* 부득이한 매장 사정 시 주문 취소 */}
+                            <button
+                              type="button"
+                              onClick={() => handleRejectClick(order)}
+                              title="부득이한 매장 사정으로 주문 취소 및 사유 전송"
+                              className="h-10 px-3 rounded-xl bg-red-950/40 hover:bg-red-900 border border-red-800 text-red-400 hover:text-white flex items-center gap-1 transition-colors text-xs font-bold active:scale-95"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                              <span>취소</span>
+                            </button>
+
                             {/* 🔥 조리 시작 버튼 (닭을 튀기기 시작할 때 클릭!) */}
                             <button
                               type="button"
@@ -2419,15 +2430,28 @@ export default function KitchenDashboardPage() {
                         )}
 
                         {order.status === 'cooking' && (
-                          <button
-                            type="button"
-                            onClick={() => updateOrderStatus(order.id, 'done')}
-                            className="h-10 px-4 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-black font-black rounded-xl text-xs flex items-center gap-1.5 transition-all shadow-lg active:scale-95 ring-2 ring-emerald-400/50 animate-pulse"
-                            title="치킨 조리 및 박스 포장이 완료되었을 때 클릭! (고객에게 픽업 알림)"
-                          >
-                            <Check className="w-4 h-4 text-black stroke-[3]" />
-                            <span>✅ 조리 완료 (포장 완료)</span>
-                          </button>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            {/* 조리 중에도 부득이한 매장 사정 시 주문 취소 */}
+                            <button
+                              type="button"
+                              onClick={() => handleRejectClick(order)}
+                              title="부득이한 매장 사정으로 주문 취소 및 사유 전송"
+                              className="h-10 px-3 rounded-xl bg-red-950/40 hover:bg-red-900 border border-red-800 text-red-400 hover:text-white flex items-center gap-1 transition-colors text-xs font-bold active:scale-95"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                              <span>취소</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => updateOrderStatus(order.id, 'done')}
+                              className="h-10 px-4 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-black font-black rounded-xl text-xs flex items-center gap-1.5 transition-all shadow-lg active:scale-95 ring-2 ring-emerald-400/50 animate-pulse"
+                              title="치킨 조리 및 박스 포장이 완료되었을 때 클릭! (고객에게 픽업 알림)"
+                            >
+                              <Check className="w-4 h-4 text-black stroke-[3]" />
+                              <span>✅ 조리 완료 (포장 완료)</span>
+                            </button>
+                          </div>
                         )}
 
                         {order.status === 'done' && (
