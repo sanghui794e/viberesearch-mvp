@@ -1452,28 +1452,48 @@ export default function KitchenDashboardPage() {
             size: 80mm auto;
             margin: 0mm !important;
           }
+          *, *::before, *::after {
+            background-color: transparent !important;
+            box-shadow: none !important;
+            text-shadow: none !important;
+          }
           html, body {
             margin: 0 !important;
             padding: 0 !important;
             background: #ffffff !important;
+            background-color: #ffffff !important;
             color: #000000 !important;
             font-family: -apple-system, BlinkMacSystemFont, "Malgun Gothic", "맑은 고딕", sans-serif !important;
-            -webkit-print-color-adjust: exact !important;
-            print-color-adjust: exact !important;
             width: 80mm !important;
+            height: auto !important;
+            min-height: 0 !important;
+            overflow: visible !important;
+          }
+          /* 🛡️ 최상위 래퍼 min-h-screen 및 다크모드 검은 배경을 순백색으로 강제 초기화 (하단 그을림 원천 차단) */
+          div {
+            background: transparent !important;
+            background-color: transparent !important;
+            min-height: 0 !important;
+            height: auto !important;
           }
           .kds-receipt-print-area {
             display: block !important;
             width: 80mm !important;
             max-width: 80mm !important;
             margin: 0 !important;
-            padding: 4mm 3mm !important;
+            padding: 4mm 3mm 15mm 3mm !important;
             box-sizing: border-box !important;
             background: #ffffff !important;
+            background-color: #ffffff !important;
             color: #000000 !important;
             line-height: 1.25 !important;
           }
-          header, main, nav, audio, #kds-voice-player, .no-print {
+          .kds-receipt-print-area * {
+            background: #ffffff !important;
+            background-color: #ffffff !important;
+            color: #000000 !important;
+          }
+          header, main, nav, audio, #kds-voice-player, .no-print, [role="dialog"], button, [class*="animate-"] {
             display: none !important;
           }
         }
@@ -1581,6 +1601,12 @@ export default function KitchenDashboardPage() {
               "매일 새 기름(기름 한 통으로 60마리만!) 정직하게 튀겼습니다."
             </div>
           </div>
+
+          {/* ✂️ 절삭 안전 순백 여백 (오토 커터 절단 시 하단 그을림 및 씹힘 방지) */}
+          <div className="text-[10px] text-center text-slate-400 pt-2 border-t border-dashed border-slate-300">
+            - - - - - - - - [ 절 삭 선 ] - - - - - - - -
+          </div>
+          <div style={{ height: '20mm', backgroundColor: '#ffffff' }} />
         </div>
       )}
 
