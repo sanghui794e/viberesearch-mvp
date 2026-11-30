@@ -9,7 +9,7 @@ import {
   Beer, Flame, Heart, Utensils, Wine
 } from 'lucide-react';
 
-export const isAlcoholItem = (name: string): boolean => {
+const isAlcoholItem = (name: string): boolean => {
   const n = (name || '').toLowerCase();
   return ['생맥주', '소주', '참이슬', '처음처럼', '진로', '새로', '카스', '테라', '맥주', '주류'].some(k => n.includes(k));
 };
@@ -1058,6 +1058,18 @@ export default function G60gyeDemoPage() {
     setCart(cart.filter(item => !(item.menu.id === menuId && item.selectedType === type && item.customDetails === customDetails)));
   };
 
+  // 🎁 미니 쫀득볼 선물(포장 5개 / 배달 10개) 적용 대상 판별 로직 (안건 2번 대표님 승인 헌법 100% 반영)
+  // - 적용 대상 (본품 치킨류): '치킨', '반반치킨', '순살세트' (뼈, 순살, 콤보, 윙봉 모두 포함)
+  // - 제외 대상: '부분육' 단품(윙/봉/다리), '사이드', '음료', '소스', '주류', '기타 직접입력'
+  const isMainChickenItem = (item: CartItem) => {
+    const cat = item.menu.category;
+    return cat === '치킨' || cat === '반반치킨' || cat === '순살세트';
+  };
+
+  const hasMainChickenInCart = () => {
+    return cart.some(item => isMainChickenItem(item));
+  };
+
   // 한 마리당 포장 할인 계산 로직 (대표님 공식 룰 100% 반영)
   // - 포장 할인 적용 대상: 일반 치킨 및 반반치킨 중 '뼈' 또는 '순살'
   // - 포장 할인 제외 대상: 윙봉, 콤보 (반반 윙봉/콤보 포함), 순살세트 3종, 부분육 단품(윙/봉/다리), 사이드 전체, 음료/소스/주류 전체
@@ -1417,7 +1429,7 @@ export default function G60gyeDemoPage() {
     const orderId = `ord-${Date.now()}`;
     setCurrentOrderId(orderId);
 
-    // 이달 미니쫀득볼 증정 횟수 체크 (매월 최대 5회 한정)
+    // 이달 미니쫀득볼 증정 횟수 체크 (매월 최대 5회 한정) 및 메인 치킨 포함 필수 인터록
     const currentMonthKey = `youngwol_gift_count_${new Date().getFullYear()}_${new Date().getMonth() + 1}`;
     let currentGiftCount = 0;
     if (typeof window !== 'undefined') {
@@ -1425,16 +1437,19 @@ export default function G60gyeDemoPage() {
         currentGiftCount = parseInt(localStorage.getItem(currentMonthKey) || '0', 10);
       } catch (e) {}
     }
-    const isGiftEligible = currentGiftCount < 5;
+    // 안건 2번 헌법: 월 5회 미만 AND 장바구니에 메인 치킨(뼈, 순살, 콤보, 윙봉, 반반, 순살세트)이 1개 이상 포함된 경우에만 증정
+    const hasMain = hasMainChickenInCart();
+    const isGiftEligible = currentGiftCount < 5 && hasMain;
+    const giftQuantity = orderType === 'delivery' ? 10 : 5;
 
-    // 모바일 자사몰 단독 고객 감사 덤 서비스 아이템 자동 추가 (월 5회 제한, 포장/배달 5개)
+    // 모바일 자사몰 단독 고객 감사 덤 서비스 아이템 자동 추가 (포장 5개 / 배달 10개, 월 5회 한정)
     const serviceGiftItem = isGiftEligible ? {
-      name: `🎁 [자사몰 선물] 미니 쫀득볼 5개 (이달 ${currentGiftCount + 1}/5회)`,
+      name: `🎁 [자사몰 선물] 미니 쫀득볼 ${giftQuantity}개 (이달 ${currentGiftCount + 1}/5회)`,
       type: '무료 덤',
       price: 0,
-      quantity: 5,
+      quantity: giftQuantity,
       isCustom: false,
-      customDetails: '배달/포장 고객 감사 무료 덤 5개 (매월 최대 5회 한정)'
+      customDetails: `${orderType === 'delivery' ? '배달' : '방문 포장'} 고객 감사 무료 덤 ${giftQuantity}개 (매월 최대 5회 한정)`
     } : null;
 
     const earnedPoints = getRewardPoints();
@@ -2274,9 +2289,11 @@ export default function G60gyeDemoPage() {
                 }`}
               >
                 <span>🚴 포장 요청 (마리당 -2,000원)</span>
-                <span className={`text-[9px] font-black ${orderType === 'takeout' ? 'text-[#1a1210]/80' : 'text-emerald-400'}`}>
-                  + 미니 쫀득볼 5개 덤 🎁
-                </span>
+                {hasMainChickenInCart() && (
+                  <span className={`text-[9px] font-black ${orderType === 'takeout' ? 'text-[#1a1210]/80' : 'text-emerald-400'}`}>
+                    + 미니 쫀득볼 5개 덤 🎁
+                  </span>
+                )}
               </button>
               <button
                 type="button"
@@ -2288,9 +2305,11 @@ export default function G60gyeDemoPage() {
                 }`}
               >
                 <span>🏠 배달 주문 (+3,000원)</span>
-                <span className={`text-[9px] font-black ${orderType === 'delivery' ? 'text-[#1a1210]/80' : 'text-amber-400'}`}>
-                  + 미니 쫀득볼 10개 덤 🎁
-                </span>
+                {hasMainChickenInCart() && (
+                  <span className={`text-[9px] font-black ${orderType === 'delivery' ? 'text-[#1a1210]/80' : 'text-amber-400'}`}>
+                    + 미니 쫀득볼 10개 덤 🎁
+                  </span>
+                )}
               </button>
             </div>
 
@@ -2440,30 +2459,37 @@ export default function G60gyeDemoPage() {
                   })
                 )}
 
-                {/* 모바일 자사몰 단독 고객 감사 덤 서비스 카드 */}
-                <div className="bg-gradient-to-r from-amber-950/40 via-[#261712] to-amber-950/40 border border-amber-500/50 rounded-xl p-3 flex items-center justify-between gap-3 shadow-md animate-fade-in">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-lg shrink-0">
-                      🎁
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <h5 className="text-xs font-black text-amber-200">
-                          [자사몰 단독 선물] 미니 쫀득볼 {orderType === 'takeout' ? '5개' : '10개'}
-                        </h5>
-                        <span className="text-[9px] font-black bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 px-1.5 py-0.2 rounded-full">
-                          무료 증정
-                        </span>
+                {/* 모바일 자사몰 단독 고객 감사 덤 서비스 카드 (메인 치킨 포함 시에만 활성화 안내) */}
+                {hasMainChickenInCart() ? (
+                  <div className="bg-gradient-to-r from-amber-950/40 via-[#261712] to-amber-950/40 border border-amber-500/50 rounded-xl p-3 flex items-center justify-between gap-3 shadow-md animate-fade-in">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-lg shrink-0">
+                        🎁
                       </div>
-                      <p className="text-[10px] text-slate-400 mt-0.5">
-                        {orderType === 'takeout' ? '방문 포장 고객 감사 무료 덤 5개' : '배달 주문 고객 감사 무료 덤 10개'}
-                      </p>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <h5 className="text-xs font-black text-amber-200">
+                            [자사몰 단독 선물] 미니 쫀득볼 {orderType === 'takeout' ? '5개' : '10개'}
+                          </h5>
+                          <span className="text-[9px] font-black bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 px-1.5 py-0.2 rounded-full">
+                            무료 증정
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-slate-400 mt-0.5">
+                          {orderType === 'takeout' ? '방문 포장 고객 감사 무료 덤 5개' : '배달 주문 고객 감사 무료 덤 10개'}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <span className="text-xs font-black text-emerald-400">0원 (덤)</span>
                     </div>
                   </div>
-                  <div className="text-right shrink-0">
-                    <span className="text-xs font-black text-emerald-400">0원 (덤)</span>
+                ) : (
+                  <div className="bg-[#1c1310] border border-[#3d2c27] rounded-xl p-2.5 flex items-center gap-2 text-slate-400 text-[11px]">
+                    <span className="text-amber-500 shrink-0">💡</span>
+                    <span>본품 치킨(뼈/순살/콤보/윙봉/세트) 주문 시 <strong>미니 쫀득볼({orderType === 'takeout' ? '5개' : '10개'})</strong> 무료 증정!</span>
                   </div>
-                </div>
+                )}
 
               </div>
 
@@ -3378,10 +3404,12 @@ export default function G60gyeDemoPage() {
                         <span>0원</span>
                       </div>
                     )}
-                    <div className="flex justify-between text-amber-300">
-                      <span>🎁 [자사몰 선물] 미니 쫀득볼 5개 (월 5회 한정)</span>
-                      <span className="text-emerald-400 font-black">무료 증정</span>
-                    </div>
+                    {hasMainChickenInCart() && (
+                      <div className="flex justify-between text-amber-300">
+                        <span>🎁 [자사몰 선물] 미니 쫀득볼 {orderType === 'takeout' ? '5개' : '10개'} (월 5회 한정)</span>
+                        <span className="text-emerald-400 font-black">무료 증정</span>
+                      </div>
+                    )}
                     <div className="flex justify-between text-amber-400/90 pt-0.5">
                       <span>🪙 적립 예정 포인트</span>
                       <span className="font-mono">+{getRewardPoints().toLocaleString()}P</span>
