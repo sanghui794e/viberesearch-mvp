@@ -65,7 +65,7 @@ export interface StoreSettings {
   soldOutMenuIds?: string[];
 }
 
-export const DEFAULT_STORE_SETTINGS: StoreSettings = {
+const DEFAULT_STORE_SETTINGS: StoreSettings = {
   isPaused: false,
   pauseReason: '',
   busyLevel: 'normal',

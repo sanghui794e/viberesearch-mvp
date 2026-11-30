@@ -55,7 +55,7 @@ export interface MenuItemRef {
   category: string;
 }
 
-export const ALL_MENU_ITEMS: MenuItemRef[] = [
+const ALL_MENU_ITEMS: MenuItemRef[] = [
   { id: 'chamjimal', name: '참지마라치킨', category: '치킨' },
   { id: 'ccc', name: '크크크치킨', category: '치킨' },
   { id: 'crang', name: '크랑이치킨', category: '치킨' },
@@ -105,7 +105,7 @@ export const ALL_MENU_ITEMS: MenuItemRef[] = [
   { id: 'alcohol_terra', name: '테라 (병맥주)', category: '주류' },
 ];
 
-export const isAlcoholItem = (name: string): boolean => {
+const isAlcoholItem = (name: string): boolean => {
   const n = (name || '').toLowerCase();
   return ['생맥주', '소주', '참이슬', '처음처럼', '진로', '새로', '카스', '테라', '맥주', '주류'].some(k => n.includes(k));
 };

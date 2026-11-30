@@ -9,7 +9,7 @@ import {
   Beer, Flame, Heart, Utensils, Wine
 } from 'lucide-react';
 
-export const isAlcoholItem = (name: string): boolean => {
+const isAlcoholItem = (name: string): boolean => {
   const n = (name || '').toLowerCase();
   return ['생맥주', '소주', '참이슬', '처음처럼', '진로', '새로', '카스', '테라', '맥주', '주류'].some(k => n.includes(k));
 };
