@@ -43,7 +43,55 @@ interface Order {
   status: 'pending' | 'accepted' | 'cooking' | 'done' | 'cancelled';
   cancelReason?: string;
   rewardPoints?: number;
+  createdAt?: number;
+  isAdditionalOrder?: boolean;
+  combinePackaging?: boolean;
+  parentOrderId?: string;
+  clientRequestId?: string;
 }
+
+const KDS_FIFTEEN_MIN_MS = 15 * 60 * 1000;
+const normalizeKdsPhone = (p?: string) => String(p || '').replace(/\D/g, '');
+const normalizeKdsAddr = (a?: string) => String(a || '').replace(/\s+/g, ' ').trim().toLowerCase();
+const getKdsOrderCreatedMs = (o?: Order): number => {
+  if (!o) return 0;
+  if (typeof o.createdAt === 'number' && Number.isFinite(o.createdAt)) return o.createdAt;
+  const m = String(o.id || '').match(/(?:ord-|order_)(\d{13})/);
+  return m ? Number(m[1]) || 0 : 0;
+};
+const canKdsOrdersCombine = (parent: Order, child: Order): boolean => {
+  if (!parent || !child || parent.id === child.id || parent.status === 'cancelled' || child.status === 'cancelled') return false;
+  if (parent.orderType !== child.orderType) return false;
+  if (child.orderType === 'delivery') {
+    const a1 = normalizeKdsAddr(parent.address);
+    const a2 = normalizeKdsAddr(child.address);
+    if (!a1 || !a2 || a1 !== a2) return false;
+  }
+  const pMs = getKdsOrderCreatedMs(parent);
+  const cMs = getKdsOrderCreatedMs(child);
+  if (pMs > 0 && cMs > 0 && Math.abs(cMs - pMs) > KDS_FIFTEEN_MIN_MS) return false;
+  return true;
+};
+const findKdsCombineParent = (order: Order, allOrders: Order[]): Order | null => {
+  if (order.status === 'cancelled') return null;
+  if (order.isAdditionalOrder && order.combinePackaging === false) return null;
+  if (order.parentOrderId) {
+    const explicit = allOrders.find(o => o.id === order.parentOrderId);
+    if (explicit && canKdsOrdersCombine(explicit, order)) return explicit;
+    if (order.combinePackaging) return explicit || null;
+  }
+  const phoneDigits = normalizeKdsPhone(order.phone);
+  if (!phoneDigits) return null;
+  const orderMs = getKdsOrderCreatedMs(order);
+  return allOrders.find(o => {
+    if (o.id === order.id || o.status === 'cancelled') return false;
+    if (normalizeKdsPhone(o.phone) !== phoneDigits) return false;
+    if (!canKdsOrdersCombine(o, order)) return false;
+    const oMs = getKdsOrderCreatedMs(o);
+    if (orderMs > 0 && oMs > 0 && oMs > orderMs) return false;
+    return true;
+  }) || null;
+};
 
 export interface BusyConfig {
   takeoutMin: number;
@@ -470,9 +518,18 @@ export default function KitchenDashboardPage() {
               );
               if (newlyCancelled) {
                 playOrderCancelledVoice();
-              } else if (serverOrders.length > prevOrderCountRef.current) {
-                if (soundEnabled) {
-                  playAlertSound();
+              } else {
+                const prevIds = new Set(prevOrdersRef.current.map(po => po.id));
+                const newlyAdded = serverOrders.filter(so => !prevIds.has(so.id) && so.status !== 'cancelled');
+                if (newlyAdded.length > 0 && soundEnabled) {
+                  const hasCombineAdditional = newlyAdded.some(no =>
+                    no.combinePackaging === true || Boolean(findKdsCombineParent(no, serverOrders))
+                  );
+                  if (hasCombineAdditional) {
+                    playAdditionalOrderVoice(volume);
+                  } else {
+                    playAlertSound();
+                  }
                 }
               }
             } else {
@@ -865,6 +922,68 @@ export default function KitchenDashboardPage() {
     } catch (e) {
       console.warn('Audio Context error or blocked:', e);
     }
+  };
+
+  // 🛡️ [안건 3번] 추가주문 / 합포장 요망 전용 음성 알림 (3단 차임벨 + 전용 WAV 우선 + TTS 폴백 이중화)
+  const playAdditionalOrderVoice = (customVol?: number) => {
+    const vol = customVol !== undefined ? customVol : volume;
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (AudioCtx) {
+        if (!audioCtxRef.current) audioCtxRef.current = new AudioCtx();
+        const audioCtx = audioCtxRef.current;
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        const notes = [523.25, 659.25, 783.99, 1046.5];
+        notes.forEach((freq, idx) => {
+          setTimeout(() => {
+            try {
+              const nowN = audioCtx.currentTime;
+              const osc = audioCtx.createOscillator();
+              const gain = audioCtx.createGain();
+              osc.type = 'triangle';
+              osc.frequency.setValueAtTime(freq, nowN);
+              gain.gain.setValueAtTime(vol * 0.45, nowN);
+              gain.gain.exponentialRampToValueAtTime(0.001, nowN + 0.28);
+              osc.connect(gain);
+              gain.connect(audioCtx.destination);
+              osc.start(nowN);
+              osc.stop(nowN + 0.28);
+            } catch {}
+          }, idx * 110);
+        });
+      }
+    } catch {}
+
+    const speakFallback = () => {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          if (window.speechSynthesis.paused) window.speechSynthesis.resume();
+          const utter = new SpeechSynthesisUtterance('주의! 추가 주문이 접수되었습니다. 기존 주문과 합포장을 확인해 주세요!');
+          utter.lang = 'ko-KR';
+          utter.volume = Math.min(1, Math.max(0.85, vol * 1.5));
+          utter.rate = 1.0;
+          window.speechSynthesis.speak(utter);
+        } catch {}
+      }
+    };
+
+    setTimeout(() => {
+      try {
+        const audioElem = document.getElementById('kds-additional-voice-player') as HTMLAudioElement;
+        if (audioElem) {
+          audioElem.currentTime = 0;
+          audioElem.volume = Math.min(1.0, Math.max(0.75, vol));
+          const p = audioElem.play();
+          if (p !== undefined) p.catch(() => speakFallback());
+        } else {
+          const obj = new Audio('/audio/60gye_additional_order_alert.wav');
+          obj.volume = Math.min(1.0, Math.max(0.75, vol));
+          obj.play().catch(() => speakFallback());
+        }
+      } catch {
+        speakFallback();
+      }
+    }, 450);
   };
 
   // 🛡️ Web Speech API 비상 음성 폴백 함수
@@ -1502,6 +1621,20 @@ export default function KitchenDashboardPage() {
       {/* Printable Receipt Emulation Area (Hidden on Screen, Visible on Print) */}
       {selectedOrderForPrint && (
         <div className="hidden print:block kds-receipt-print-area text-black bg-white font-sans">
+          {/* 🛡️ [안건 3번] 추가주문 / 합포장 요망 최상단 강조 출력 (수령방식·주소 일치 합포장 대상에만 출력) */}
+          {(selectedOrderForPrint.combinePackaging || Boolean(findKdsCombineParent(selectedOrderForPrint, orders))) && (
+            <div className="border-4 border-black p-2 mb-2 text-center bg-white">
+              <div className="text-[16px] font-black tracking-tight">
+                ★★★ [추가주문 / 합포장 요망] ★★★
+              </div>
+              {selectedOrderForPrint.parentOrderId && (
+                <div className="text-[13px] font-extrabold mt-0.5">
+                  원주문 번호: #{selectedOrderForPrint.parentOrderId.slice(-6)} 함께 포장 확인!
+                </div>
+              )}
+            </div>
+          )}
+
           {/* 매장 상호명 및 제목 */}
           <div className="text-center pb-2 mb-2 border-b-2 border-black">
             <div className="text-[17px] font-black tracking-tight">[ 60계치킨 강원영월점 ]</div>
@@ -1612,6 +1745,7 @@ export default function KitchenDashboardPage() {
 
       {/* 🛡️ 실물 고음질 한국어 음성 알림 HTML5 오디오 요소 */}
       <audio id="kds-voice-player" preload="auto" src="/audio/60gye_order_alert.wav" />
+      <audio id="kds-additional-voice-player" preload="auto" src="/audio/60gye_additional_order_alert.wav" />
 
       {/* 🛡️ 브라우저 오디오 보안 잠금 해제 알림 배너 (첫 접속 시 1회 터치 안내) */}
       {!isAudioUnlocked && (
@@ -2253,12 +2387,26 @@ export default function KitchenDashboardPage() {
                           }`}>
                             {order.orderType === 'takeout' ? '방문 포장' : '배달'}
                           </span>
-                          {/* 동일 고객 다중 주문 감지 뱃지 */}
-                          {orders.filter(o => o.id !== order.id && o.phone === order.phone && o.status !== 'cancelled').length > 0 && (
-                            <span className="px-2 py-0.5 rounded-full text-[9px] font-black bg-purple-500/20 text-purple-300 border border-purple-500/40 animate-pulse">
-                              ⚡ 동일고객 추가주문
-                            </span>
-                          )}
+                          {/* 🛡️ [안건 3번] 15분 내 합포장 추가주문 / 별도주문 구분 뱃지 */}
+                          {(() => {
+                            const combineParent = findKdsCombineParent(order, orders);
+                            if (order.combinePackaging || combineParent) {
+                              const parentShort = (order.parentOrderId || combineParent?.id || '').slice(-6);
+                              return (
+                                <span className="px-2 py-0.5 rounded-full text-[9px] font-black bg-rose-600/30 text-rose-200 border border-rose-400 animate-pulse">
+                                  🚨 추가주문 / 합포장 요망{parentShort ? ` (#${parentShort})` : ''}
+                                </span>
+                              );
+                            }
+                            if (order.isAdditionalOrder && order.combinePackaging === false) {
+                              return (
+                                <span className="px-2 py-0.5 rounded-full text-[9px] font-black bg-sky-500/20 text-sky-300 border border-sky-400/50">
+                                  📌 동일고객 별도주문 (합포장 금지)
+                                </span>
+                              );
+                            }
+                            return null;
+                          })()}
                         </div>
                       </div>
 

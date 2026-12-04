@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
@@ -821,6 +821,19 @@ export default function G60gyeDemoPage() {
 
   // 트래킹 상태
   const [trackStep, setTrackStep] = useState<number>(1);
+
+  // 🛡️ [안건 3번] 이중 주문 방어 (연타 잠금 + 멱등성 키 + 15분 내 재주문 확인 팝업)
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const isSubmittingRef = useRef<boolean>(false);
+  const pendingRequestIdRef = useRef<string>('');
+  const processedRequestIdsRef = useRef<Set<string>>(new Set());
+  const [duplicateConfirmModal, setDuplicateConfirmModal] = useState<{
+    open: boolean;
+    prevOrder: any;
+    elapsedMin: number;
+    canCombine: boolean;
+    mismatchReason: string;
+  } | null>(null);
 
   // ⏰ 실시간 매장 운영 제어 (15:00~24:00, 라스트오더 23:40, 매주 화요일 휴무, 긴급마감/임시휴무)
   const [storeStatus, setStoreStatus] = useState<{
@@ -1657,10 +1670,305 @@ export default function G60gyeDemoPage() {
     }
   };
 
+  const normalizePhoneForCheck = (p?: string) => String(p || '').replace(/\D/g, '');
+  const normalizeAddressForCheck = (a?: string) => String(a || '').replace(/\s+/g, ' ').trim().toLowerCase();
+
+  const getOrderCreatedAtMs = (ord: any): number => {
+    if (!ord) return 0;
+    if (typeof ord.createdAt === 'number' && Number.isFinite(ord.createdAt)) return ord.createdAt;
+    const match = String(ord.id || '').match(/(?:ord-|order_)(\d{13})/);
+    if (match) {
+      const n = Number(match[1]);
+      if (Number.isFinite(n)) return n;
+    }
+    return 0;
+  };
+
+  // 🛡️ [안건 3번 조건 2 & 3] 본인 기기 주문 + 소유권 토큰(order_token) 기반 15분 내 활성 주문 감지 (전화번호 단독 타인 조회 절대 금지)
+  const findRecentActiveOrderForConfirm = async () => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const nowMs = Date.now();
+      const fifteenMinMs = 15 * 60 * 1000;
+      const localOrders: any[] = JSON.parse(localStorage.getItem('youngwol_live_orders') || '[]');
+      const inputPhoneDigits = normalizePhoneForCheck(phone);
+
+      const candidate = localOrders.find(ord => {
+        if (!ord || ord.status === 'cancelled') return false;
+        const createdMs = getOrderCreatedAtMs(ord);
+        if (!createdMs || nowMs - createdMs > fifteenMinMs) return false;
+        const ordPhoneDigits = normalizePhoneForCheck(ord.phone);
+        if (inputPhoneDigits && ordPhoneDigits && inputPhoneDigits !== ordPhoneDigits) return false;
+        return true;
+      });
+
+      if (!candidate) return null;
+
+      // 본인 주문 소유권 토큰이 있으면 서버 최신 상태(취소 여부)만 안전하게 교차 확인
+      let latestStatus = candidate.status;
+      const ownToken = localStorage.getItem(`youngwol_order_token_${candidate.id}`) || '';
+      if (ownToken) {
+        try {
+          const res = await fetch(`/api/orders?mode=live&id=${encodeURIComponent(candidate.id)}&t=${Date.now()}`, {
+            headers: { 'x-order-token': ownToken },
+            cache: 'no-store'
+          });
+          if (res.ok) {
+            const json = await res.json();
+            if (json.ok && json.order) {
+              latestStatus = json.order.status;
+            }
+          }
+        } catch {
+          // 네트워크 지연 시 1차 로컬스토리지 기준으로 안전 폴백
+        }
+      }
+
+      if (latestStatus === 'cancelled') return null;
+
+      const createdMs = getOrderCreatedAtMs(candidate);
+      const elapsedMin = Math.max(0, Math.floor((nowMs - createdMs) / 60000));
+      const prevType = candidate.orderType === 'delivery' ? 'delivery' : 'takeout';
+      const typeMatches = prevType === orderType;
+      const addrMatches = orderType !== 'delivery' || (
+        normalizeAddressForCheck(candidate.address) !== '' &&
+        normalizeAddressForCheck(candidate.address) === normalizeAddressForCheck(address)
+      );
+      const canCombine = typeMatches && addrMatches;
+      const mismatchReason = !typeMatches
+        ? `수령 방식(${prevType === 'delivery' ? '배달' : '방문 포장'} → ${orderType === 'delivery' ? '배달' : '방문 포장'})이 기존 주문과 다릅니다.`
+        : !addrMatches
+          ? '배달 주소가 기존 주문과 다릅니다.'
+          : '';
+
+      return {
+        prevOrder: { ...candidate, status: latestStatus },
+        elapsedMin,
+        canCombine,
+        mismatchReason
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  const executeOrderSubmission = async (extraOpts: {
+    isAdditionalOrder: boolean;
+    combinePackaging: boolean;
+    parentOrderId: string;
+  }) => {
+    if (isSubmittingRef.current) return;
+    isSubmittingRef.current = true;
+    setIsSubmitting(true);
+
+    try {
+      const { targetFormatted, minutesToAdd } = getTargetPickupTime(orderType, pickupTime);
+      const nowMs = Date.now();
+      const orderId = `ord-${nowMs}`;
+
+      if (!pendingRequestIdRef.current) {
+        pendingRequestIdRef.current = `req-${nowMs}-${Math.random().toString(36).slice(2, 10)}`;
+      }
+      const clientRequestId = pendingRequestIdRef.current;
+
+      // 이달 미니쫀득볼 증정 횟수 체크 (매월 최대 5회 한정) 및 메인 치킨 포함 필수 인터록
+      const currentMonthKey = `youngwol_gift_count_${new Date().getFullYear()}_${new Date().getMonth() + 1}`;
+      let currentGiftCount = 0;
+      if (typeof window !== 'undefined') {
+        try {
+          currentGiftCount = parseInt(localStorage.getItem(currentMonthKey) || '0', 10);
+        } catch (e) {}
+      }
+      // 안건 2번 헌법: 월 5회 미만 AND 장바구니에 메인 치킨(뼈, 순살, 콤보, 윙봉, 반반, 순살세트)이 1개 이상 포함된 경우에만 증정
+      const hasMain = hasMainChickenInCart();
+      const isGiftEligible = currentGiftCount < 5 && hasMain;
+      const giftQuantity = orderType === 'delivery' ? 10 : 5;
+
+      // 모바일 자사몰 단독 고객 감사 덤 서비스 아이템 자동 추가 (포장 5개 / 배달 10개, 월 5회 한정)
+      const serviceGiftItem = isGiftEligible ? {
+        name: `🎁 [자사몰 선물] 미니 쫀득볼 ${giftQuantity}개 (이달 ${currentGiftCount + 1}/5회)`,
+        type: '무료 덤',
+        price: 0,
+        quantity: giftQuantity,
+        isCustom: false,
+        customDetails: `${orderType === 'delivery' ? '배달' : '방문 포장'} 고객 감사 무료 덤 ${giftQuantity}개 (매월 최대 5회 한정)`
+      } : null;
+
+      const earnedPoints = getRewardPoints();
+
+      const orderData = {
+        id: orderId,
+        name,
+        phone,
+        orderType,
+        address: orderType === 'delivery' ? address : '',
+        pickupTime: orderType === 'takeout' ? pickupTime : '',
+        targetPickupTime: targetFormatted,
+        minutesToAdd,
+        paymentMethod,
+        requestText,
+        items: [
+          ...cart.map(item => ({
+            name: item.menu.name,
+            type: item.selectedType,
+            price: item.selectedPrice,
+            quantity: item.quantity,
+            isCustom: item.menu.isCustom,
+            customDetails: item.customDetails
+          })),
+          ...(serviceGiftItem ? [serviceGiftItem] : [])
+        ],
+        subtotal: getSubtotal(),
+        discount: getDiscount(),
+        deliveryFee: getDeliveryFee(),
+        usedPoints: usedPoints,
+        total: getTotalPrice(),
+        rewardPoints: earnedPoints,
+        timestamp: new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }),
+        createdAt: nowMs,
+        status: 'pending',
+        isAdditionalOrder: extraOpts.isAdditionalOrder,
+        combinePackaging: extraOpts.combinePackaging,
+        parentOrderId: extraOpts.parentOrderId,
+        clientRequestId
+      };
+
+      let isServerDuplicate = false;
+      let serverOrderSummary: any = null;
+      let serverSaveConfirmed = false;
+      let serverErrorMessage = '';
+      const parentOrderToken = (typeof window !== 'undefined' && extraOpts.parentOrderId)
+        ? (localStorage.getItem(`youngwol_order_token_${extraOpts.parentOrderId}`) || '')
+        : '';
+
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (parentOrderToken) headers['x-parent-order-token'] = parentOrderToken;
+
+        const orderRes = await fetch('/api/orders?mode=live', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(orderData)
+        });
+        const orderJson = await orderRes.json().catch(() => ({}));
+        if (orderRes.ok && orderJson.ok) {
+          serverSaveConfirmed = true;
+          if (orderJson.duplicate) {
+            isServerDuplicate = true;
+            serverOrderSummary = orderJson.order || null;
+          } else if (orderJson.order) {
+            serverOrderSummary = orderJson.order;
+            // 🛡️ [주문 소유권 토큰 보관] 발급받은 비밀 토큰을 로컬스토리지에 1:1 보관
+            if (orderJson.order.order_token && typeof window !== 'undefined') {
+              localStorage.setItem(`youngwol_order_token_${orderJson.order.id || orderId}`, orderJson.order.order_token);
+            }
+          }
+        } else {
+          serverErrorMessage = orderJson?.error || orderJson?.message || `서버 저장 실패 (HTTP ${orderRes.status})`;
+        }
+      } catch (err) {
+        console.log('Central Server Order API error:', err);
+        serverErrorMessage = '네트워크 통신 오류로 주문 서버에 저장하지 못했습니다.';
+      }
+
+      // 🛡️ [저장 실패 시 가짜 완료·포인트 증감·텔레그램 알림 원천 차단]
+      if (!serverSaveConfirmed) {
+        alert(`⚠️ 주문이 서버에 저장되지 않았습니다.\n\n사유: ${serverErrorMessage}\n\n결제/포인트는 차감되지 않았습니다. 잠시 후 다시 시도하거나 매장(033-374-6660)으로 연락해 주세요.`);
+        return;
+      }
+
+      // 🛡️ [안건 3번 조건 1] 서버 중복 판정 또는 이미 처리된 요청 ID면 포인트·증정횟수·텔레그램 중복 처리 원천 차단
+      if (isServerDuplicate || processedRequestIdsRef.current.has(clientRequestId)) {
+        const existingLocal: any[] = typeof window !== 'undefined'
+          ? JSON.parse(localStorage.getItem('youngwol_live_orders') || '[]')
+          : [];
+        const matchedExisting = existingLocal.find(o =>
+          (serverOrderSummary?.id && o.id === serverOrderSummary.id) ||
+          o.clientRequestId === clientRequestId
+        ) || existingLocal[0] || orderData;
+
+        pendingRequestIdRef.current = '';
+        setCart([]);
+        setUsedPoints(0);
+        setCurrentOrderId(matchedExisting.id);
+        setCurrentOrderState(matchedExisting);
+        setCurrentStep(3);
+        setTrackStep(1);
+        return;
+      }
+
+      processedRequestIdsRef.current.add(clientRequestId);
+
+      // 서버가 강제 교정한 합포장 여부 및 주문 ID 반영
+      const finalOrderData = {
+        ...orderData,
+        id: serverOrderSummary?.id || orderId,
+        combinePackaging: typeof serverOrderSummary?.combinePackaging === 'boolean'
+          ? serverOrderSummary.combinePackaging
+          : orderData.combinePackaging,
+        isAdditionalOrder: typeof serverOrderSummary?.isAdditionalOrder === 'boolean'
+          ? serverOrderSummary.isAdditionalOrder
+          : orderData.isAdditionalOrder,
+        parentOrderId: serverOrderSummary?.parentOrderId ?? orderData.parentOrderId,
+      };
+
+      setCurrentOrderId(finalOrderData.id);
+
+      // 포인트 누적·차감 및 증정 횟수 1회 안전 반영 (로컬스토리지 영구 보존)
+      if (typeof window !== 'undefined') {
+        try {
+          const savedPts = parseInt(localStorage.getItem('youngwol_user_points') || '0', 10);
+          const nextPts = Math.max(0, savedPts - usedPoints + earnedPoints);
+          localStorage.setItem('youngwol_user_points', String(nextPts));
+          setUserAvailablePoints(nextPts);
+
+          if (isGiftEligible) {
+            localStorage.setItem(currentMonthKey, String(currentGiftCount + 1));
+          }
+        } catch (e) {}
+      }
+
+      const existingOrders = JSON.parse(localStorage.getItem('youngwol_live_orders') || '[]');
+      const updatedOrderList = [finalOrderData, ...existingOrders.filter((o: any) => o.id !== finalOrderData.id)];
+      localStorage.setItem('youngwol_live_orders', JSON.stringify(updatedOrderList));
+      localStorage.setItem('youngwol_latest_order_id', finalOrderData.id);
+      setMyOrders(updatedOrderList);
+      setRecentOrder(finalOrderData);
+
+      // 텔레그램 알림은 신규 정상 접수 건에만 1회 발송
+      fetch('/api/telegram-notify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(finalOrderData)
+      }).catch(err => console.log('Telegram API error:', err));
+
+      window.dispatchEvent(new Event('storage'));
+
+      // 🛡️ [방어선 1] 주문 성공 즉시 장바구니 자동 비우기 및 요청 키 초기화
+      pendingRequestIdRef.current = '';
+      setCart([]);
+      setUsedPoints(0);
+      setCurrentOrderState(finalOrderData);
+      setCurrentStep(3);
+      setTrackStep(1);
+      playOrderSuccessSound();
+    } finally {
+      isSubmittingRef.current = false;
+      setIsSubmitting(false);
+    }
+  };
+
   const handleOrderSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingRef.current) return;
+
     if (storeSettings.isPaused) {
       alert(`⚠️ 현재 60계치킨 영월점은 주문 폭주(또는 재료 준비)로 인해 주문 접수가 일시 정지되었습니다.\n\n사유: ${storeSettings.pauseReason || '매장 사정'}\n\n매장 직통 전화(033-374-6660)로 직접 문의해 주시기 바랍니다.`);
+      return;
+    }
+
+    if (cart.length === 0) {
+      alert("장바구니가 비어 있습니다. 메뉴를 먼저 담아 주세요.");
       return;
     }
 
@@ -1676,119 +1984,24 @@ export default function G60gyeDemoPage() {
       return;
     }
 
-    const { targetFormatted, minutesToAdd } = getTargetPickupTime(orderType, pickupTime);
-    const orderId = `ord-${Date.now()}`;
-    setCurrentOrderId(orderId);
-
-    // 이달 미니쫀득볼 증정 횟수 체크 (매월 최대 5회 한정) 및 메인 치킨 포함 필수 인터록
-    const currentMonthKey = `youngwol_gift_count_${new Date().getFullYear()}_${new Date().getMonth() + 1}`;
-    let currentGiftCount = 0;
-    if (typeof window !== 'undefined') {
-      try {
-        currentGiftCount = parseInt(localStorage.getItem(currentMonthKey) || '0', 10);
-      } catch (e) {}
-    }
-    // 안건 2번 헌법: 월 5회 미만 AND 장바구니에 메인 치킨(뼈, 순살, 콤보, 윙봉, 반반, 순살세트)이 1개 이상 포함된 경우에만 증정
-    const hasMain = hasMainChickenInCart();
-    const isGiftEligible = currentGiftCount < 5 && hasMain;
-    const giftQuantity = orderType === 'delivery' ? 10 : 5;
-
-    // 모바일 자사몰 단독 고객 감사 덤 서비스 아이템 자동 추가 (포장 5개 / 배달 10개, 월 5회 한정)
-    const serviceGiftItem = isGiftEligible ? {
-      name: `🎁 [자사몰 선물] 미니 쫀득볼 ${giftQuantity}개 (이달 ${currentGiftCount + 1}/5회)`,
-      type: '무료 덤',
-      price: 0,
-      quantity: giftQuantity,
-      isCustom: false,
-      customDetails: `${orderType === 'delivery' ? '배달' : '방문 포장'} 고객 감사 무료 덤 ${giftQuantity}개 (매월 최대 5회 한정)`
-    } : null;
-
-    const earnedPoints = getRewardPoints();
-
-    const orderData = {
-      id: orderId,
-      name,
-      phone,
-      orderType,
-      address: orderType === 'delivery' ? address : '',
-      pickupTime: orderType === 'takeout' ? pickupTime : '',
-      targetPickupTime: targetFormatted,
-      minutesToAdd,
-      paymentMethod,
-      requestText,
-      items: [
-        ...cart.map(item => ({
-          name: item.menu.name,
-          type: item.selectedType,
-          price: item.selectedPrice,
-          quantity: item.quantity,
-          isCustom: item.menu.isCustom,
-          customDetails: item.customDetails
-        })),
-        ...(serviceGiftItem ? [serviceGiftItem] : [])
-      ],
-      subtotal: getSubtotal(),
-      discount: getDiscount(),
-      deliveryFee: getDeliveryFee(),
-      usedPoints: usedPoints,
-      total: getTotalPrice(),
-      rewardPoints: earnedPoints,
-      timestamp: new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }),
-      status: 'pending'
-    };
-
-    // 포인트 누적 및 사용 업데이트 (로컬스토리지 영구 보존)
-    if (typeof window !== 'undefined') {
-      try {
-        const savedPts = parseInt(localStorage.getItem('youngwol_user_points') || '0', 10);
-        const nextPts = Math.max(0, savedPts - usedPoints + earnedPoints);
-        localStorage.setItem('youngwol_user_points', String(nextPts));
-        setUserAvailablePoints(nextPts);
-
-        if (isGiftEligible) {
-          localStorage.setItem(currentMonthKey, String(currentGiftCount + 1));
-        }
-      } catch (e) {}
-    }
-
-    const existingOrders = JSON.parse(localStorage.getItem('youngwol_live_orders') || '[]');
-    const updatedOrderList = [orderData, ...existingOrders];
-    localStorage.setItem('youngwol_live_orders', JSON.stringify(updatedOrderList));
-    localStorage.setItem('youngwol_latest_order_id', orderId);
-    setMyOrders(updatedOrderList);
-    setRecentOrder(orderData);
-    
-    try {
-      const orderRes = await fetch('/api/orders?mode=live', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(orderData)
+    // 🛡️ [방어선 2] 최근 15분(900초) 이내 미취소 활성 주문 감지 시 고객 확인 팝업 노출
+    const recentMatch = await findRecentActiveOrderForConfirm();
+    if (recentMatch) {
+      setDuplicateConfirmModal({
+        open: true,
+        prevOrder: recentMatch.prevOrder,
+        elapsedMin: recentMatch.elapsedMin,
+        canCombine: recentMatch.canCombine,
+        mismatchReason: recentMatch.mismatchReason
       });
-      if (orderRes.ok) {
-        const orderJson = await orderRes.json();
-        // 🛡️ [주문 소유권 토큰 보관] 발급받은 비밀 토큰을 로컬스토리지에 1:1 보관
-        if (orderJson.ok && orderJson.order && orderJson.order.order_token) {
-          if (typeof window !== 'undefined') {
-            localStorage.setItem(`youngwol_order_token_${orderId}`, orderJson.order.order_token);
-          }
-        }
-      }
-    } catch (err) {
-      console.log('Central Server Order API error:', err);
+      return;
     }
 
-    fetch('/api/telegram-notify', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(orderData)
-    }).catch(err => console.log('Telegram API error:', err));
-
-    window.dispatchEvent(new Event('storage'));
-
-    setCurrentOrderState(orderData);
-    setCurrentStep(3);
-    setTrackStep(1);
-    playOrderSuccessSound();
+    await executeOrderSubmission({
+      isAdditionalOrder: false,
+      combinePackaging: false,
+      parentOrderId: ''
+    });
   };
 
   useEffect(() => {
@@ -3175,10 +3388,15 @@ export default function G60gyeDemoPage() {
               </button>
               <button
                 type="submit"
-                className="flex-[2] h-12 bg-[#f39c12] hover:bg-[#f39c12]/95 text-[#1a1210] font-black rounded-xl text-xs flex items-center justify-center gap-2 shadow-lg shadow-[#f39c12]/20 transition-all transform active:scale-95"
+                disabled={isSubmitting}
+                className={`flex-[2] h-12 font-black rounded-xl text-xs flex items-center justify-center gap-2 shadow-lg transition-all transform ${
+                  isSubmitting
+                    ? 'bg-amber-700/60 text-amber-200 cursor-not-allowed'
+                    : 'bg-[#f39c12] hover:bg-[#f39c12]/95 text-[#1a1210] shadow-[#f39c12]/20 active:scale-95'
+                }`}
               >
-                <span>{getTotalPrice().toLocaleString()}원 주문 요청하기</span>
-                <ChevronRight className="w-4 h-4" />
+                <span>{isSubmitting ? '⏳ 주문 안전 접수 중... (중복 클릭 방지)' : `${getTotalPrice().toLocaleString()}원 주문 요청하기`}</span>
+                {!isSubmitting && <ChevronRight className="w-4 h-4" />}
               </button>
             </div>
 
@@ -4635,6 +4853,120 @@ export default function G60gyeDemoPage() {
                   </button>
                 </div>
               )}
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* 🛡️ [안건 3번] 15분 내 재주문 감지 - 중복 실수 / 추가 주문 고객 확인 팝업 */}
+      <AnimatePresence>
+        {duplicateConfirmModal?.open && duplicateConfirmModal.prevOrder && (
+          <div className="fixed inset-0 z-[70] bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+            <motion.div
+              initial={{ scale: 0.94, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.94, opacity: 0 }}
+              className="bg-[#1c1310] border-2 border-amber-500/80 rounded-3xl p-5 w-full max-w-sm space-y-4 shadow-2xl text-left"
+            >
+              <div className="space-y-1">
+                <span className="inline-flex items-center gap-1 text-[10px] font-black text-amber-300 bg-amber-950/80 border border-amber-500/50 px-2.5 py-0.5 rounded-full">
+                  🛡️ 이중 주문 자동 방어 안내
+                </span>
+                <h3 className="text-base font-black text-white leading-snug pt-1">
+                  방금({duplicateConfirmModal.elapsedMin === 0 ? '1분 미만' : `${duplicateConfirmModal.elapsedMin}분`} 전) 접수된 주문이 있습니다!
+                </h3>
+                <p className="text-[11px] text-slate-300 leading-relaxed">
+                  주문이 안 들어간 줄 알고 다시 누르신 건가요, 아니면 메뉴를 추가로 더 시키시는 건가요?
+                </p>
+              </div>
+
+              {/* 직전 주문 요약 카드 */}
+              <div className="bg-[#140b09] border border-[#3d2c27] rounded-2xl p-3.5 space-y-1.5 text-xs">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-mono font-bold text-amber-400">
+                    주문번호 #{String(duplicateConfirmModal.prevOrder.id || '').slice(-6)}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                    {duplicateConfirmModal.prevOrder.status === 'cooking'
+                      ? '🔥 조리 중'
+                      : duplicateConfirmModal.prevOrder.status === 'accepted'
+                        ? '📋 접수 완료'
+                        : duplicateConfirmModal.prevOrder.status === 'done'
+                          ? '🛍️ 조리 완료'
+                          : '⏳ 접수 대기'}
+                  </span>
+                </div>
+                <div className="text-white font-bold">
+                  {duplicateConfirmModal.prevOrder.items?.[0]?.name || '주문 메뉴'}
+                  {(duplicateConfirmModal.prevOrder.items?.length || 0) > 1
+                    ? ` 외 ${(duplicateConfirmModal.prevOrder.items.length - 1)}건`
+                    : ''}
+                </div>
+                <div className="flex items-center justify-between text-[11px] text-slate-400">
+                  <span>{duplicateConfirmModal.prevOrder.orderType === 'delivery' ? '🛵 배달 주문' : '🛍️ 방문 포장'}</span>
+                  <span className="font-black text-white">
+                    {(duplicateConfirmModal.prevOrder.total || 0).toLocaleString()}원
+                  </span>
+                </div>
+              </div>
+
+              {/* 조건 3: 수령 방식 또는 배달 주소 불일치 시 합포장 금지 경고 */}
+              {!duplicateConfirmModal.canCombine && (
+                <div className="bg-rose-950/60 border border-rose-500/60 rounded-xl p-3 text-[11px] text-rose-200 leading-relaxed">
+                  <strong className="text-rose-300 block mb-0.5">⚠️ 합포장 불가 안내</strong>
+                  {duplicateConfirmModal.mismatchReason} 합포장 처리가 불가하며 <strong>별도 개별 주문</strong>으로 접수됩니다.
+                </div>
+              )}
+
+              <div className="space-y-2 pt-1">
+                {/* 권장 강조 버튼: 중복 실수 차단 */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const prev = duplicateConfirmModal.prevOrder;
+                    setDuplicateConfirmModal(null);
+                    setCurrentOrderId(prev.id);
+                    setCurrentOrderState(prev);
+                    if (prev.status === 'cooking') setTrackStep(3);
+                    else if (prev.status === 'done') setTrackStep(4);
+                    else if (prev.status === 'accepted') setTrackStep(2);
+                    else setTrackStep(1);
+                    setCurrentStep(3);
+                  }}
+                  className="w-full h-12 bg-[#f39c12] hover:bg-[#e67e22] text-[#1a1210] font-black rounded-xl text-xs shadow-lg flex items-center justify-center gap-1.5 active:scale-95 transition-all"
+                >
+                  <span>✅ 중복 실수예요 · 기존 주문 확인하기</span>
+                </button>
+
+                {/* 추가 주문 진행 버튼 (합포장 가능 여부에 따라 분기) */}
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={async () => {
+                    const prev = duplicateConfirmModal.prevOrder;
+                    const canCombine = duplicateConfirmModal.canCombine;
+                    setDuplicateConfirmModal(null);
+                    await executeOrderSubmission({
+                      isAdditionalOrder: true,
+                      combinePackaging: canCombine,
+                      parentOrderId: prev.id
+                    });
+                  }}
+                  className="w-full h-11 bg-[#251814] hover:bg-[#32201b] border border-amber-500/40 text-amber-200 font-extrabold rounded-xl text-xs active:scale-95 transition-all"
+                >
+                  {duplicateConfirmModal.canCombine
+                    ? '➕ 진짜 추가 주문이에요 (합포장 요망)'
+                    : '📦 별도 개별 주문으로 접수하기 (합포장 불가)'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setDuplicateConfirmModal(null)}
+                  className="w-full h-9 text-slate-400 hover:text-white text-[11px] font-bold"
+                >
+                  닫고 주문서 다시 보기
+                </button>
+              </div>
             </motion.div>
           </div>
         )}

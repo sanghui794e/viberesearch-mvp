@@ -47,6 +47,92 @@ function isLiveGistEnabled(): boolean {
   return !!(GIST_ID && GITHUB_TOKEN);
 }
 
+// 🛡️ [수파베이스(Supabase) 정식 주문 저장소 활성화 판별]
+// 운영 환경에서 PROD_SUPABASE_URL + PROD_SUPABASE_SERVICE_ROLE_KEY가 준비되었고
+// ORDERS_STORAGE_BACKEND !== 'gist'인 경우, 행 단위 원자적 저장소(Supabase)를 우선 사용
+function getOrdersSupabaseClient(): SupabaseClient | null {
+  if (process.env.ORDERS_STORAGE_BACKEND === 'gist') {
+    return null;
+  }
+  if (process.env.NODE_ENV === 'production') {
+    return getProdSupabaseClient();
+  }
+  if (process.env.ORDERS_STORAGE_BACKEND === 'supabase') {
+    try {
+      return getDevSupabaseClient();
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+async function insertOrderAtomicallyToSupabase(
+  supabase: SupabaseClient,
+  mode: 'live' | 'demo',
+  newOrder: any
+): Promise<{ duplicate: boolean; order: any }> {
+  const { error } = await supabase.from('youngwol_orders').insert({
+    id: newOrder.id,
+    mode,
+    client_request_id: newOrder.clientRequestId || null,
+    payload: newOrder,
+    created_at_ms: extractOrderCreatedAtMs(newOrder) || Date.now(),
+    removed: false,
+  });
+
+  if (!error) {
+    return { duplicate: false, order: newOrder };
+  }
+
+  // 🛡️ [동시성 중복 원천 차단] Postgres 유니크 제약(23505) 충돌 시 기존 접수 주문 반환
+  if (error.code === '23505' && newOrder.clientRequestId) {
+    const { data: existing, error: fetchErr } = await supabase
+      .from('youngwol_orders')
+      .select('payload')
+      .eq('mode', mode)
+      .eq('client_request_id', newOrder.clientRequestId)
+      .maybeSingle();
+    if (!fetchErr && existing?.payload) {
+      return { duplicate: true, order: existing.payload };
+    }
+  }
+
+  throw new Error(`수파베이스 주문 저장 실패 (${error.code || 'DB_ERROR'}): ${error.message}`);
+}
+
+async function updateSingleOrderInSupabase(
+  supabase: SupabaseClient,
+  mode: 'live' | 'demo',
+  orderId: string,
+  updatedOrder: any
+): Promise<void> {
+  const { error } = await supabase
+    .from('youngwol_orders')
+    .update({ payload: updatedOrder, updated_at: new Date().toISOString() })
+    .eq('mode', mode)
+    .eq('id', orderId);
+  if (error) {
+    throw new Error(`수파베이스 주문 상태 갱신 실패: ${error.message}`);
+  }
+}
+
+async function saveStoreSettingsToSupabase(
+  supabase: SupabaseClient,
+  mode: 'live' | 'demo',
+  storeSettings: StoreSettings
+): Promise<void> {
+  const { error } = await supabase
+    .from('youngwol_store_settings')
+    .upsert(
+      { mode, settings: storeSettings, updated_at: new Date().toISOString() },
+      { onConflict: 'mode' }
+    );
+  if (error) {
+    throw new Error(`수파베이스 매장 설정 저장 실패: ${error.message}`);
+  }
+}
+
 export interface BusyConfig {
   takeoutMin: number;
   deliveryMin: number;
@@ -92,6 +178,66 @@ declare global {
   var __youngwol_live_settings__: StoreSettings | undefined;
   // eslint-disable-next-line no-var
   var __youngwol_live_last_sync__: number | undefined;
+
+  // eslint-disable-next-line no-var
+  var __youngwol_inflight_orders__: Map<string, Promise<any>> | undefined;
+  // eslint-disable-next-line no-var
+  var __youngwol_recent_req_ids__: Map<string, { order: any; at: number }> | undefined;
+}
+
+if (!globalThis.__youngwol_inflight_orders__) {
+  globalThis.__youngwol_inflight_orders__ = new Map<string, Promise<any>>();
+}
+if (!globalThis.__youngwol_recent_req_ids__) {
+  globalThis.__youngwol_recent_req_ids__ = new Map<string, { order: any; at: number }>();
+}
+
+const FIFTEEN_MINUTES_MS = 15 * 60 * 1000;
+
+function normalizePhoneDigits(phone?: string): string {
+  return String(phone || '').replace(/\D/g, '');
+}
+
+function normalizeAddressForCombine(addr?: string): string {
+  return String(addr || '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function extractOrderCreatedAtMs(order: any): number {
+  if (!order) return 0;
+  if (typeof order.createdAt === 'number' && Number.isFinite(order.createdAt)) {
+    return order.createdAt;
+  }
+  const idMatch = String(order.id || '').match(/(?:ord-|order_)(\d{13})/);
+  if (idMatch) {
+    const parsed = Number(idMatch[1]);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  if (typeof order.timestamp === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(order.timestamp)) {
+    const parsed = Date.parse(order.timestamp);
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+  return 0;
+}
+
+// 🛡️ [안건 3번 조건 3 서버 인터록] 배달 주소 또는 수령 방식이 다르면 합포장 원천 금지
+function canCombinePackagingWithParent(
+  parentOrder: any,
+  nextOrderType: string,
+  nextAddress: string,
+  nowMs: number
+): boolean {
+  if (!parentOrder || parentOrder.status === 'cancelled') return false;
+  const parentCreatedAt = extractOrderCreatedAtMs(parentOrder);
+  if (parentCreatedAt > 0 && nowMs - parentCreatedAt > FIFTEEN_MINUTES_MS) return false;
+  const prevType = parentOrder.orderType === 'delivery' ? 'delivery' : 'takeout';
+  const currType = nextOrderType === 'delivery' ? 'delivery' : 'takeout';
+  if (prevType !== currType) return false;
+  if (currType === 'delivery') {
+    const prevAddr = normalizeAddressForCombine(parentOrder.address);
+    const currAddr = normalizeAddressForCombine(nextAddress);
+    if (!prevAddr || !currAddr || prevAddr !== currAddr) return false;
+  }
+  return true;
 }
 
 // 1. 데모(Demo) 메모리 캐시 초기화
@@ -134,6 +280,40 @@ function getModeConfig(mode: 'live' | 'demo') {
 async function getPersistentData(mode: 'live' | 'demo'): Promise<{ orders: any[], storeSettings: StoreSettings }> {
   const cfg = getModeConfig(mode);
   const now = Date.now();
+
+  // 🛡️ 1순위: 수파베이스(Supabase) 정식 행 단위 DB 조회 (다중 서버 간 100% 실시간 일관성)
+  const supabase = getOrdersSupabaseClient();
+  if (supabase) {
+    const [ordersRes, settingsRes] = await Promise.all([
+      supabase
+        .from('youngwol_orders')
+        .select('payload')
+        .eq('mode', mode)
+        .eq('removed', false)
+        .order('created_at_ms', { ascending: false })
+        .limit(500),
+      supabase
+        .from('youngwol_store_settings')
+        .select('settings')
+        .eq('mode', mode)
+        .maybeSingle(),
+    ]);
+
+    if (ordersRes.error) {
+      throw new Error(`수파베이스 주문 조회 실패: ${ordersRes.error.message}`);
+    }
+
+    const dbOrders = (ordersRes.data || []).map((row: any) => row.payload).filter(Boolean);
+    const dbSettings: StoreSettings = settingsRes.data?.settings
+      ? { ...DEFAULT_STORE_SETTINGS, ...settingsRes.data.settings }
+      : { ...DEFAULT_STORE_SETTINGS };
+
+    cfg.setOrders(dbOrders);
+    cfg.setSettings(dbSettings);
+    cfg.setLastSync(now);
+    return { orders: dbOrders, storeSettings: dbSettings };
+  }
+
   const lastSync = cfg.getLastSync();
 
   if (now - lastSync < 1000) {
@@ -377,7 +557,16 @@ export async function GET(req: NextRequest) {
     });
   }
 
-  // 2. 비인증(고객) 단건 주문 상태 조회 검증
+  // 2. 🛡️ [안건 3번 조건 2 보안 차단] 비인증 요청에서 전화번호 단독 조회 시도는 무조건 403 거부
+  if (req.nextUrl.searchParams.has('phone')) {
+    return NextResponse.json({
+      ok: false,
+      error: 'ERR_PHONE_LOOKUP_FORBIDDEN',
+      message: '전화번호만으로는 주문 정보를 조회할 수 없습니다. 주문 소유권 인증 토큰이 필요합니다.'
+    }, { status: 403 });
+  }
+
+  // 3. 비인증(고객) 단건 주문 상태 조회 검증 (order_token 소유권 증명 필수)
   const specificOrderId = req.nextUrl.searchParams.get('id') || req.nextUrl.searchParams.get('order_id');
   if (specificOrderId) {
     const matched = data.orders.find(o => o.id === specificOrderId);
@@ -398,14 +587,19 @@ export async function GET(req: NextRequest) {
       }, { status: 403 });
     }
 
-    // 🛡️ [개인정보 완전 배제: 최소 상태 정보만 반환]
+    // 🛡️ [개인정보 완전 배제: 최소 상태 정보만 반환 (성명·전화번호·주소 미포함)]
     const minimalStatus = {
       id: matched.id,
       status: matched.status,
+      orderType: matched.orderType || 'takeout',
       minutesToAdd: matched.minutesToAdd,
       targetPickupTime: matched.targetPickupTime,
       cancelReason: matched.cancelReason || null,
       timestamp: matched.timestamp,
+      createdAt: extractOrderCreatedAtMs(matched),
+      isAdditionalOrder: Boolean(matched.isAdditionalOrder),
+      combinePackaging: Boolean(matched.combinePackaging),
+      parentOrderId: matched.parentOrderId || null,
     };
 
     return NextResponse.json({
@@ -594,7 +788,7 @@ export async function POST(req: NextRequest) {
     }
 
     // --------------------------------------------------------------------------
-    // [고객 신규 주문 접수]
+    // [고객 신규 주문 접수 - 동시 요청 멱등성 & 합포장 서버 인터록 적용]
     // --------------------------------------------------------------------------
     if (currentSettings.isPaused) {
       return NextResponse.json({
@@ -603,37 +797,217 @@ export async function POST(req: NextRequest) {
       }, { status: 403 });
     }
 
-    // 🛡️ [암호학적 비밀 토큰 발급 및 해시 영속 보존]
-    const { token: orderToken, hash: tokenHash } = generateCustomerOrderToken();
+    const clientRequestId = typeof body.clientRequestId === 'string'
+      ? body.clientRequestId.trim().slice(0, 120)
+      : '';
+    const lockKey = clientRequestId ? `${mode}:${clientRequestId}` : '';
+    const inFlightMap = globalThis.__youngwol_inflight_orders__!;
+    const recentReqMap = globalThis.__youngwol_recent_req_ids__!;
 
-    const newOrder = {
-      id: body.id || `order_${Date.now()}`,
-      name: body.name || '손님',
-      phone: body.phone || '',
-      orderType: body.orderType || 'takeout',
-      address: body.address || '',
-      pickupTime: body.pickupTime || '20분 후',
-      targetPickupTime: body.targetPickupTime || '',
-      minutesToAdd: body.minutesToAdd || 20,
-      paymentMethod: body.paymentMethod || '현장결제',
-      requestText: body.requestText || '',
-      items: body.items || [],
-      subtotal: body.subtotal || 0,
-      discount: body.discount || 0,
-      deliveryFee: body.deliveryFee || 0,
-      usedPoints: body.usedPoints || 0,
-      total: body.total || 0,
-      timestamp: body.timestamp || new Date().toISOString(),
-      status: 'pending',
-      rewardPoints: body.rewardPoints || 0,
-      token_hash: tokenHash // 영속 저장소에 함께 보관되어 서버 재시작 후에도 검증 유지
+    // 오래된 메모리 중복 캐시(30분 초과) 정리
+    const nowCleanup = Date.now();
+    for (const [k, v] of recentReqMap.entries()) {
+      if (nowCleanup - v.at > 30 * 60 * 1000) recentReqMap.delete(k);
+    }
+
+    // 🛡️ [안건 3번 조건 1 - 방어 A] 동일 clientRequestId의 동시 진행(In-Flight) 요청 직렬화 차단
+    if (lockKey && inFlightMap.has(lockKey)) {
+      try {
+        const existingOrder = await inFlightMap.get(lockKey);
+        return NextResponse.json({
+          ok: true,
+          duplicate: true,
+          mode,
+          message: '동일 요청이 이미 처리되었습니다. 중복 주문을 차단했습니다.',
+          order: existingOrder ? {
+            id: existingOrder.id,
+            status: existingOrder.status,
+            minutesToAdd: existingOrder.minutesToAdd,
+            targetPickupTime: existingOrder.targetPickupTime,
+            total: existingOrder.total,
+            createdAt: existingOrder.createdAt,
+            isAdditionalOrder: Boolean(existingOrder.isAdditionalOrder),
+            combinePackaging: Boolean(existingOrder.combinePackaging),
+            parentOrderId: existingOrder.parentOrderId || null,
+          } : null
+        });
+      } catch {
+        // 선행 요청이 실패한 경우 아래 로직으로 안전하게 재시도 허용
+      }
+    }
+
+    // 🛡️ [안건 3번 조건 1 - 방어 B] 이미 완료·저장된 동일 clientRequestId 재시도 차단
+    if (clientRequestId) {
+      const cached = lockKey ? recentReqMap.get(lockKey)?.order : null;
+      const persistedDup = cached || currentOrders.find(o => o.clientRequestId && o.clientRequestId === clientRequestId);
+      if (persistedDup) {
+        return NextResponse.json({
+          ok: true,
+          duplicate: true,
+          mode,
+          message: '이미 접수 완료된 주문 요청입니다. 중복 처리를 차단했습니다.',
+          order: {
+            id: persistedDup.id,
+            status: persistedDup.status,
+            minutesToAdd: persistedDup.minutesToAdd,
+            targetPickupTime: persistedDup.targetPickupTime,
+            total: persistedDup.total,
+            createdAt: extractOrderCreatedAtMs(persistedDup),
+            isAdditionalOrder: Boolean(persistedDup.isAdditionalOrder),
+            combinePackaging: Boolean(persistedDup.combinePackaging),
+            parentOrderId: persistedDup.parentOrderId || null,
+          }
+        });
+      }
+    }
+
+    const createAndPersistOrder = async () => {
+      // 동시 저장 경쟁 방지: 직전 메모리/저장소 상태 재확인
+      const latestData = await getPersistentData(mode);
+      const latestOrders = [...latestData.orders];
+
+      if (clientRequestId) {
+        const dupAgain = latestOrders.find(o => o.clientRequestId && o.clientRequestId === clientRequestId);
+        if (dupAgain) {
+          return { duplicate: true as const, order: dupAgain, orderToken: '' };
+        }
+      }
+
+      const nowMs = Date.now();
+      const createdAt = typeof body.createdAt === 'number' && Number.isFinite(body.createdAt)
+        ? body.createdAt
+        : nowMs;
+      const nextOrderType = body.orderType === 'delivery' ? 'delivery' : 'takeout';
+      const nextAddress = nextOrderType === 'delivery' ? String(body.address || '') : '';
+      const nextPhoneDigits = normalizePhoneDigits(body.phone);
+
+      const requestedAdditional = Boolean(body.isAdditionalOrder);
+      const requestedCombine = Boolean(body.combinePackaging);
+      const requestedParentId = typeof body.parentOrderId === 'string'
+        ? body.parentOrderId.trim().slice(0, 120)
+        : '';
+
+      // 🛡️ [안건 3번 조건 2 & 3] 원주문 소유권 검증 및 수령방식/배달주소 일치 검증
+      const parentToken = req.headers.get('x-parent-order-token') || '';
+      let matchedParentOrder: any = null;
+
+      if (requestedParentId) {
+        const byId = latestOrders.find(o => o.id === requestedParentId && o.status !== 'cancelled');
+        if (byId) {
+          const tokenOk = Boolean(byId.token_hash && parentToken && verifyCustomerOrderToken(parentToken, byId.token_hash));
+          const samePhone = Boolean(nextPhoneDigits && normalizePhoneDigits(byId.phone) === nextPhoneDigits);
+          if (tokenOk || samePhone) {
+            matchedParentOrder = byId;
+          }
+        }
+      }
+
+      if (!matchedParentOrder && requestedAdditional && nextPhoneDigits) {
+        matchedParentOrder = latestOrders.find(o => {
+          if (o.status === 'cancelled') return false;
+          if (normalizePhoneDigits(o.phone) !== nextPhoneDigits) return false;
+          const prevAt = extractOrderCreatedAtMs(o);
+          return prevAt > 0 && nowMs - prevAt <= FIFTEEN_MINUTES_MS;
+        }) || null;
+      }
+
+      // 배달 주소 또는 수령 방식이 다르면 클라이언트가 true를 보내도 강제로 합포장 금지(false)
+      const verifiedCombine = Boolean(
+        requestedAdditional &&
+        requestedCombine &&
+        matchedParentOrder &&
+        canCombinePackagingWithParent(matchedParentOrder, nextOrderType, nextAddress, createdAt)
+      );
+
+      // 🛡️ [암호학적 비밀 토큰 발급 및 해시 영속 보존]
+      const { token: orderToken, hash: tokenHash } = generateCustomerOrderToken();
+
+      const newOrder = {
+        id: body.id || `order_${nowMs}`,
+        name: body.name || '손님',
+        phone: body.phone || '',
+        orderType: nextOrderType,
+        address: nextAddress,
+        pickupTime: body.pickupTime || '20분 후',
+        targetPickupTime: body.targetPickupTime || '',
+        minutesToAdd: body.minutesToAdd || 20,
+        paymentMethod: body.paymentMethod || '현장결제',
+        requestText: body.requestText || '',
+        items: body.items || [],
+        subtotal: body.subtotal || 0,
+        discount: body.discount || 0,
+        deliveryFee: body.deliveryFee || 0,
+        usedPoints: body.usedPoints || 0,
+        total: body.total || 0,
+        timestamp: body.timestamp || new Date().toISOString(),
+        createdAt,
+        status: 'pending',
+        rewardPoints: body.rewardPoints || 0,
+        isAdditionalOrder: requestedAdditional,
+        combinePackaging: verifiedCombine,
+        parentOrderId: requestedAdditional && matchedParentOrder ? matchedParentOrder.id : '',
+        clientRequestId: clientRequestId || undefined,
+        token_hash: tokenHash // 영속 저장소에 함께 보관되어 서버 재시작 후에도 검증 유지
+      };
+
+      const supabase = getOrdersSupabaseClient();
+      if (supabase) {
+        const dbResult = await insertOrderAtomicallyToSupabase(supabase, mode, newOrder);
+        if (lockKey) {
+          recentReqMap.set(lockKey, { order: dbResult.order, at: Date.now() });
+        }
+        return {
+          duplicate: dbResult.duplicate,
+          order: dbResult.order,
+          orderToken: dbResult.duplicate ? '' : orderToken,
+        };
+      }
+
+      latestOrders.unshift(newOrder);
+      await savePersistentData(mode, latestOrders, latestData.storeSettings);
+      if (lockKey) {
+        recentReqMap.set(lockKey, { order: newOrder, at: Date.now() });
+      }
+      return { duplicate: false as const, order: newOrder, orderToken };
     };
 
-    currentOrders.unshift(newOrder);
-    await savePersistentData(mode, currentOrders, currentSettings);
+    let result: { duplicate: boolean; order: any; orderToken: string };
+    if (lockKey) {
+      const taskPromise = createAndPersistOrder();
+      inFlightMap.set(lockKey, taskPromise.then(r => r.order));
+      try {
+        result = await taskPromise;
+      } finally {
+        inFlightMap.delete(lockKey);
+      }
+    } else {
+      result = await createAndPersistOrder();
+    }
 
+    if (result.duplicate) {
+      return NextResponse.json({
+        ok: true,
+        duplicate: true,
+        mode,
+        message: '이미 접수된 주문 요청입니다. 중복 처리를 차단했습니다.',
+        order: {
+          id: result.order.id,
+          status: result.order.status,
+          minutesToAdd: result.order.minutesToAdd,
+          targetPickupTime: result.order.targetPickupTime,
+          total: result.order.total,
+          createdAt: extractOrderCreatedAtMs(result.order),
+          isAdditionalOrder: Boolean(result.order.isAdditionalOrder),
+          combinePackaging: Boolean(result.order.combinePackaging),
+          parentOrderId: result.order.parentOrderId || null,
+        }
+      });
+    }
+
+    const newOrder = result.order;
     return NextResponse.json({
       ok: true,
+      duplicate: false,
       mode,
       message: '주문이 성공적으로 접수되었습니다.',
       order: {
@@ -642,7 +1016,11 @@ export async function POST(req: NextRequest) {
         minutesToAdd: newOrder.minutesToAdd,
         targetPickupTime: newOrder.targetPickupTime,
         total: newOrder.total,
-        order_token: orderToken // 고객 브라우저에만 1회성 비밀 토큰 전달
+        createdAt: newOrder.createdAt,
+        isAdditionalOrder: Boolean(newOrder.isAdditionalOrder),
+        combinePackaging: Boolean(newOrder.combinePackaging),
+        parentOrderId: newOrder.parentOrderId || null,
+        order_token: result.orderToken // 고객 브라우저에만 1회성 비밀 토큰 전달
       }
     });
 
@@ -690,14 +1068,14 @@ export async function PATCH(req: NextRequest) {
         return NextResponse.json({ ok: false, error: 'ERR_CANNOT_CANCEL', message: '이미 조리 중이거나 완료된 주문은 취소할 수 없습니다.' }, { status: 400 });
       }
 
-      currentOrders = currentOrders.map(o => {
-        if (o.id === body.id) {
-          return { ...o, status: 'cancelled', cancelReason: body.cancelReason };
-        }
-        return o;
-      });
-
-      await savePersistentData(mode, currentOrders, currentSettings);
+      const cancelledOrder = { ...targetOrder, status: 'cancelled', cancelReason: body.cancelReason };
+      const supabase = getOrdersSupabaseClient();
+      if (supabase) {
+        await updateSingleOrderInSupabase(supabase, mode, body.id, cancelledOrder);
+      } else {
+        currentOrders = currentOrders.map(o => (o.id === body.id ? cancelledOrder : o));
+        await savePersistentData(mode, currentOrders, currentSettings);
+      }
       return NextResponse.json({ ok: true, mode, message: '고객 주문이 정상적으로 취소되었습니다.' });
     }
 
@@ -711,29 +1089,43 @@ export async function PATCH(req: NextRequest) {
       }, { status: 401 });
     }
 
+    let settingsChanged = false;
     if (body.isStorePaused !== undefined) {
       currentSettings.isPaused = !!body.isStorePaused;
       if (body.pauseReason !== undefined) currentSettings.pauseReason = body.pauseReason;
+      settingsChanged = true;
     }
 
-    if (body.busyLevel) currentSettings.busyLevel = body.busyLevel;
-    if (body.customTimes) currentSettings.customTimes = body.customTimes;
-    if (body.customNotice !== undefined) currentSettings.customNotice = body.customNotice;
-    if (Array.isArray(body.soldOutMenuIds)) currentSettings.soldOutMenuIds = body.soldOutMenuIds;
+    if (body.busyLevel) { currentSettings.busyLevel = body.busyLevel; settingsChanged = true; }
+    if (body.customTimes) { currentSettings.customTimes = body.customTimes; settingsChanged = true; }
+    if (body.customNotice !== undefined) { currentSettings.customNotice = body.customNotice; settingsChanged = true; }
+    if (Array.isArray(body.soldOutMenuIds)) { currentSettings.soldOutMenuIds = body.soldOutMenuIds; settingsChanged = true; }
 
+    let updatedTargetOrder: any = null;
     if (body.id && body.status) {
       currentOrders = currentOrders.map(o => {
         if (o.id === body.id) {
           const updated = { ...o, status: body.status };
           if (body.cancelReason) updated.cancelReason = body.cancelReason;
           if (body.minutesToAdd) updated.minutesToAdd = body.minutesToAdd;
+          updatedTargetOrder = updated;
           return updated;
         }
         return o;
       });
     }
 
-    await savePersistentData(mode, currentOrders, currentSettings);
+    const supabase = getOrdersSupabaseClient();
+    if (supabase) {
+      if (updatedTargetOrder) {
+        await updateSingleOrderInSupabase(supabase, mode, body.id, updatedTargetOrder);
+      }
+      if (settingsChanged) {
+        await saveStoreSettingsToSupabase(supabase, mode, currentSettings);
+      }
+    } else {
+      await savePersistentData(mode, currentOrders, currentSettings);
+    }
     return NextResponse.json({
       ok: true,
       mode,
@@ -764,6 +1156,25 @@ export async function DELETE(req: NextRequest) {
     const id = req.nextUrl.searchParams.get('id');
     if (!id) {
       return NextResponse.json({ ok: false, error: 'Order ID is required' }, { status: 400 });
+    }
+
+    const supabase = getOrdersSupabaseClient();
+    if (supabase) {
+      const { error } = await supabase
+        .from('youngwol_orders')
+        .update({ removed: true, updated_at: new Date().toISOString() })
+        .eq('mode', mode)
+        .eq('id', id);
+      if (error) {
+        throw new Error(`수파베이스 주문 삭제 실패: ${error.message}`);
+      }
+      const latest = await getPersistentData(mode);
+      return NextResponse.json({
+        ok: true,
+        mode,
+        message: '주문이 영구 삭제되었습니다.',
+        orders: latest.orders
+      });
     }
 
     const data = await getPersistentData(mode);
