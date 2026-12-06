@@ -1256,8 +1256,8 @@ export default function KitchenDashboardPage() {
             </select>
 
             {/* 볼륨 슬라이더 (0~100%) */}
-            <div className="flex items-center gap-1.5 px-1" title={`음량 조절: ${Math.round(volume * 100)}%`}>
-              <span className="text-[10px] text-slate-400 font-mono font-bold">{Math.round(volume * 100)}%</span>
+            <div className="flex items-center gap-1.5 px-1" title={`소음 돌파 음량 조절: ${Math.round(volume * 200)}% (+6dB)`}>
+              <span className="text-[10px] text-amber-300 font-mono font-bold">{Math.round(volume * 200)}%</span>
               <input
                 type="range"
                 min="0.1"
@@ -2708,7 +2708,7 @@ export default function KitchenDashboardPage() {
                     <div>
                       <div className="flex justify-between text-[10px] text-slate-400 mb-1">
                         <span>음량 조절</span>
-                        <span className="font-mono font-bold text-[#f39c12]">{Math.round(volume * 100)}%</span>
+                        <span className="font-mono font-bold text-[#f39c12]">{Math.round(volume * 200)}% (+6dB)</span>
                       </div>
                       <input
                         type="range"
