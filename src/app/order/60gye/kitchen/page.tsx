@@ -2,6 +2,12 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
+import {
+  filterKdsDisplayOrders,
+  filterAnalyticsOrdersByPeriod,
+  buildCrmCustomerList,
+  normalizePhoneDigits,
+} from '@/lib/kitchen-automation';
 // Live production mode: No mock data imported
 import { 
   Sparkles,
@@ -749,27 +755,7 @@ export default function KitchenDashboardPage() {
 
   // 매출 분석 데이터 필터링 및 집계
   const getAnalyticsFilteredOrders = () => {
-    const validOrders = orders.filter(o => o.status !== 'cancelled');
-    if (analyticsPeriod === 'all') return validOrders;
-
-    const now = new Date();
-    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-    const thisMonthStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-    const thisYearStr = `${now.getFullYear()}`;
-
-    return validOrders.filter(o => {
-      const ts = o.timestamp || '';
-      if (analyticsPeriod === 'today') {
-        return ts.includes(todayStr) || ts.includes(`${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')}`);
-      }
-      if (analyticsPeriod === 'month') {
-        return ts.includes(thisMonthStr) || ts.includes(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`);
-      }
-      if (analyticsPeriod === 'year') {
-        return ts.includes(thisYearStr);
-      }
-      return true;
-    });
+    return filterAnalyticsOrdersByPeriod(orders, analyticsPeriod);
   };
 
   const calculateSalesSummary = () => {
@@ -844,50 +830,7 @@ export default function KitchenDashboardPage() {
 
   // 고객 장부 (CRM) 집계
   const calculateCrmCustomers = () => {
-    const customerMap: {
-      [phone: string]: {
-        name: string;
-        phone: string;
-        orderCount: number;
-        totalSpent: number;
-        totalPoints: number;
-        lastOrderDate: string;
-        orders: Order[];
-      };
-    } = {};
-
-    orders.forEach(o => {
-      if (!o.phone) return;
-      if (!customerMap[o.phone]) {
-        customerMap[o.phone] = {
-          name: o.name || '고객',
-          phone: o.phone,
-          orderCount: 0,
-          totalSpent: 0,
-          totalPoints: 0,
-          lastOrderDate: o.timestamp || '',
-          orders: [],
-        };
-      }
-      customerMap[o.phone].orders.push(o);
-      if (o.status !== 'cancelled') {
-        customerMap[o.phone].orderCount += 1;
-        customerMap[o.phone].totalSpent += o.total || 0;
-        customerMap[o.phone].totalPoints += (o.rewardPoints || Math.round((o.total || 0) * 0.02));
-      }
-      if (o.timestamp && (!customerMap[o.phone].lastOrderDate || o.timestamp > customerMap[o.phone].lastOrderDate)) {
-        customerMap[o.phone].lastOrderDate = o.timestamp;
-      }
-      if (o.name && o.name !== '고객') {
-        customerMap[o.phone].name = o.name;
-      }
-    });
-
-    const list = Object.values(customerMap).sort((a, b) => b.totalSpent - a.totalSpent || b.orderCount - a.orderCount);
-
-    if (!crmSearchQuery.trim()) return list;
-    const q = crmSearchQuery.trim().toLowerCase();
-    return list.filter(c => c.name.toLowerCase().includes(q) || c.phone.includes(q));
+    return buildCrmCustomerList(orders, crmSearchQuery);
   };
 
   const downloadCrmCsv = () => {
@@ -1300,7 +1243,7 @@ export default function KitchenDashboardPage() {
                     : 'bg-[#1c1310] text-slate-400 hover:text-white border border-[#3d2c27]'
                 }`}
               >
-                전체 ({orders.length})
+                전체 ({filterKdsDisplayOrders(orders, 'all').length})
               </button>
               <button
                 type="button"
@@ -1363,10 +1306,7 @@ export default function KitchenDashboardPage() {
 
           {/* Filtered Orders List */}
           {(() => {
-            const filteredOrders = orders.filter(o => {
-              if (filterTab === 'all') return true;
-              return o.status === filterTab;
-            });
+            const filteredOrders = filterKdsDisplayOrders(orders, filterTab);
 
             if (filteredOrders.length === 0) {
               return (
@@ -2651,7 +2591,7 @@ export default function KitchenDashboardPage() {
             {/* 주문 이력 목록 */}
             <div className="flex-1 overflow-y-auto space-y-3 pr-1 text-xs">
               {orders
-                .filter(o => o.phone === selectedCrmCustomer.phone)
+                .filter(o => normalizePhoneDigits(o.phone) === normalizePhoneDigits(selectedCrmCustomer.phone))
                 .map((o, idx) => (
                   <div key={idx} className="bg-[#140b09] border border-[#3d2c27] rounded-xl p-3.5 space-y-2">
                     <div className="flex justify-between items-center border-b border-[#2d1d19] pb-2 text-[11px]">

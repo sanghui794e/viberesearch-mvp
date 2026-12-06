@@ -278,41 +278,93 @@ function getModeConfig(mode: 'live' | 'demo') {
   };
 }
 
+async function fetchLegacyGistOrdersCached(mode: 'live' | 'demo', fileName: string, now: number): Promise<any[]> {
+  if (!isLiveGistEnabled() || !GIST_ID || !GITHUB_TOKEN) return [];
+  const cacheRoot: Record<string, { fetchedAt: number; orders: any[] }> =
+    (globalThis as any).__youngwol_legacy_gist_cache__ ||
+    ((globalThis as any).__youngwol_legacy_gist_cache__ = {});
+  const cached = cacheRoot[mode];
+  if (cached && now - cached.fetchedAt < 60_000) {
+    return cached.orders;
+  }
+  try {
+    const res = await fetch(`https://api.github.com/gists/${GIST_ID}`, {
+      headers: {
+        Authorization: `token ${GITHUB_TOKEN}`,
+        'User-Agent': 'NextApp-60gye',
+      },
+      cache: 'no-store',
+    });
+    if (res.ok) {
+      const data = await res.json();
+      const content = data.files?.[fileName]?.content || (mode === 'demo' ? data.files?.['orders.json']?.content : null);
+      if (content) {
+        const parsed = JSON.parse(content);
+        const list = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.orders) ? parsed.orders : []);
+        cacheRoot[mode] = { fetchedAt: now, orders: list };
+        return list;
+      }
+    }
+  } catch (e) {
+    console.warn(`Legacy Gist ${mode} merge fetch error:`, e);
+  }
+  return cached?.orders || [];
+}
+
 async function getPersistentData(mode: 'live' | 'demo'): Promise<{ orders: any[], storeSettings: StoreSettings }> {
   const cfg = getModeConfig(mode);
   const now = Date.now();
 
-  // 🛡️ 1순위: 수파베이스(Supabase) 정식 행 단위 DB 조회 (다중 서버 간 100% 실시간 일관성)
+  // 🛡️ 1순위: 수파베이스(Supabase) 정식 행 단위 DB 조회 + 전환 이전 Gist 과거 주문/고객 명부 안전 병합
   const supabase = getOrdersSupabaseClient();
   if (supabase) {
-    const [ordersRes, settingsRes] = await Promise.all([
+    const [ordersRes, settingsRes, legacyOrders] = await Promise.all([
       supabase
         .from('youngwol_orders')
-        .select('payload')
+        .select('id, payload, removed')
         .eq('mode', mode)
-        .eq('removed', false)
         .order('created_at_ms', { ascending: false })
-        .limit(500),
+        .limit(1000),
       supabase
         .from('youngwol_store_settings')
         .select('settings')
         .eq('mode', mode)
         .maybeSingle(),
+      fetchLegacyGistOrdersCached(mode, cfg.fileName, now),
     ]);
 
     if (ordersRes.error) {
       throw new Error(`수파베이스 주문 조회 실패: ${ordersRes.error.message}`);
     }
 
-    const dbOrders = (ordersRes.data || []).map((row: any) => row.payload).filter(Boolean);
+    const rows = ordersRes.data || [];
+    const knownIds = new Set<string>();
+    const dbOrders: any[] = [];
+    for (const row of rows as any[]) {
+      const rowId = String(row.id || row.payload?.id || '');
+      if (rowId) knownIds.add(rowId);
+      if (!row.removed && row.payload) {
+        dbOrders.push(row.payload);
+      }
+    }
+
+    const mergedLegacy = legacyOrders.filter((lo: any) => {
+      const lid = String(lo?.id || '');
+      return lid && !knownIds.has(lid);
+    });
+
+    const combinedOrders = [...dbOrders, ...mergedLegacy].sort(
+      (a, b) => extractOrderCreatedAtMs(b) - extractOrderCreatedAtMs(a)
+    );
+
     const dbSettings: StoreSettings = settingsRes.data?.settings
       ? { ...DEFAULT_STORE_SETTINGS, ...settingsRes.data.settings }
       : { ...DEFAULT_STORE_SETTINGS };
 
-    cfg.setOrders(dbOrders);
+    cfg.setOrders(combinedOrders);
     cfg.setSettings(dbSettings);
     cfg.setLastSync(now);
-    return { orders: dbOrders, storeSettings: dbSettings };
+    return { orders: combinedOrders, storeSettings: dbSettings };
   }
 
   const lastSync = cfg.getLastSync();
