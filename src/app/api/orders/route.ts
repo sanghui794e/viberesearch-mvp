@@ -311,9 +311,10 @@ async function fetchLegacyGistOrdersCached(mode: 'live' | 'demo', fileName: stri
   return cached?.orders || [];
 }
 
-async function getPersistentData(mode: 'live' | 'demo'): Promise<{ orders: any[], storeSettings: StoreSettings }> {
+async function getPersistentData(mode: 'live' | 'demo'): Promise<{ orders: any[], trashOrders?: any[], storeSettings: StoreSettings }> {
   const cfg = getModeConfig(mode);
   const now = Date.now();
+  const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 
   // 🛡️ 1순위: 수파베이스(Supabase) 정식 행 단위 DB 조회 + 전환 이전 Gist 과거 주문/고객 명부 안전 병합
   const supabase = getOrdersSupabaseClient();
@@ -321,7 +322,7 @@ async function getPersistentData(mode: 'live' | 'demo'): Promise<{ orders: any[]
     const [ordersRes, settingsRes, legacyOrders] = await Promise.all([
       supabase
         .from('youngwol_orders')
-        .select('id, payload, removed')
+        .select('id, payload, removed, updated_at')
         .eq('mode', mode)
         .order('created_at_ms', { ascending: false })
         .limit(1000),
@@ -340,10 +341,20 @@ async function getPersistentData(mode: 'live' | 'demo'): Promise<{ orders: any[]
     const rows = ordersRes.data || [];
     const knownIds = new Set<string>();
     const dbOrders: any[] = [];
+    const trashOrders: any[] = [];
     for (const row of rows as any[]) {
       const rowId = String(row.id || row.payload?.id || '');
       if (rowId) knownIds.add(rowId);
-      if (!row.removed && row.payload) {
+      if (row.removed) {
+        if (row.payload) {
+          const removedAt =
+            Number(row.payload.removedAt) ||
+            (row.updated_at ? Date.parse(row.updated_at) : 0);
+          if (removedAt > 0 && now - removedAt <= THIRTY_DAYS_MS) {
+            trashOrders.push({ ...row.payload, removedAt });
+          }
+        }
+      } else if (row.payload) {
         dbOrders.push(row.payload);
       }
     }
@@ -364,7 +375,7 @@ async function getPersistentData(mode: 'live' | 'demo'): Promise<{ orders: any[]
     cfg.setOrders(combinedOrders);
     cfg.setSettings(dbSettings);
     cfg.setLastSync(now);
-    return { orders: combinedOrders, storeSettings: dbSettings };
+    return { orders: combinedOrders, trashOrders, storeSettings: dbSettings };
   }
 
   const lastSync = cfg.getLastSync();
@@ -606,6 +617,7 @@ export async function GET(req: NextRequest) {
       ok: true,
       mode,
       orders: data.orders,
+      trashOrders: data.trashOrders || [],
       storeSettings: data.storeSettings,
     });
   }
@@ -1140,6 +1152,47 @@ export async function PATCH(req: NextRequest) {
       }, { status: 401 });
     }
 
+    // 🛡️ 30일 안전 복구함(임시 휴지통)에서 주문 즉시 복구
+    if (body.action === 'restore' && body.id) {
+      const supabaseRestore = getOrdersSupabaseClient();
+      if (supabaseRestore) {
+        const { data: existingRow, error: fetchErr } = await supabaseRestore
+          .from('youngwol_orders')
+          .select('id, payload')
+          .eq('mode', mode)
+          .eq('id', body.id)
+          .maybeSingle();
+        if (fetchErr) {
+          throw new Error(`복구 대상 조회 실패: ${fetchErr.message}`);
+        }
+        if (!existingRow) {
+          return NextResponse.json({ ok: false, error: '복구할 주문을 찾을 수 없습니다.' }, { status: 404 });
+        }
+        const { removedAt: _ignored, ...cleanPayload } = (existingRow as any).payload || {};
+        const { error: restoreErr } = await supabaseRestore
+          .from('youngwol_orders')
+          .update({
+            removed: false,
+            payload: cleanPayload,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('mode', mode)
+          .eq('id', body.id);
+        if (restoreErr) {
+          throw new Error(`주문 복구 실패: ${restoreErr.message}`);
+        }
+        const latest = await getPersistentData(mode);
+        return NextResponse.json({
+          ok: true,
+          mode,
+          message: '주문이 30일 안전 복구함에서 정상 복원되었습니다.',
+          orders: latest.orders,
+          trashOrders: latest.trashOrders || [],
+          storeSettings: latest.storeSettings,
+        });
+      }
+    }
+
     let settingsChanged = false;
     if (body.isStorePaused !== undefined) {
       currentSettings.isPaused = !!body.isStorePaused;
@@ -1211,20 +1264,53 @@ export async function DELETE(req: NextRequest) {
 
     const supabase = getOrdersSupabaseClient();
     if (supabase) {
-      const { error } = await supabase
+      const nowMs = Date.now();
+      const { data: existingRow } = await supabase
         .from('youngwol_orders')
-        .update({ removed: true, updated_at: new Date().toISOString() })
+        .select('id, payload')
         .eq('mode', mode)
-        .eq('id', id);
-      if (error) {
-        throw new Error(`수파베이스 주문 삭제 실패: ${error.message}`);
+        .eq('id', id)
+        .maybeSingle();
+
+      if (existingRow) {
+        const nextPayload = { ...((existingRow as any).payload || { id }), removedAt: nowMs };
+        const { error } = await supabase
+          .from('youngwol_orders')
+          .update({ removed: true, payload: nextPayload, updated_at: new Date().toISOString() })
+          .eq('mode', mode)
+          .eq('id', id);
+        if (error) {
+          throw new Error(`수파베이스 주문 삭제 실패: ${error.message}`);
+        }
+      } else {
+        // 전환 이전 Gist 과거 시험 주문도 removed: true로 기록해 유령 재등장을 원천 차단하고 30일 복구함에 보관
+        const cfg = getModeConfig(mode);
+        const legacyOrders = await fetchLegacyGistOrdersCached(mode, cfg.fileName, nowMs);
+        const legacyTarget = legacyOrders.find((lo: any) => String(lo?.id || '') === id) || { id };
+        const nextPayload = { ...legacyTarget, removedAt: nowMs };
+        const { error } = await supabase
+          .from('youngwol_orders')
+          .upsert({
+            id,
+            mode,
+            created_at_ms: extractOrderCreatedAtMs(legacyTarget),
+            status: legacyTarget.status || 'done',
+            removed: true,
+            payload: nextPayload,
+            updated_at: new Date().toISOString(),
+          }, { onConflict: 'id' });
+        if (error) {
+          throw new Error(`과거 주문 삭제 기록 실패: ${error.message}`);
+        }
       }
+
       const latest = await getPersistentData(mode);
       return NextResponse.json({
         ok: true,
         mode,
-        message: '주문이 영구 삭제되었습니다.',
-        orders: latest.orders
+        message: '30일 안전 복구함(임시 휴지통)으로 이동되었습니다.',
+        orders: latest.orders,
+        trashOrders: latest.trashOrders || [],
       });
     }
 

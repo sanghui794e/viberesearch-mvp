@@ -7,6 +7,9 @@ import {
   filterAnalyticsOrdersByPeriod,
   buildCrmCustomerList,
   normalizePhoneDigits,
+  filterRecoverableTrashOrders,
+  getTrashRemainingDays,
+  type TrashOrderLike,
 } from '@/lib/kitchen-automation';
 // Live store mode: clean
 import { 
@@ -394,6 +397,9 @@ export default function KitchenDashboardPage() {
   const [analyticsPeriod, setAnalyticsPeriod] = useState<'today' | 'month' | 'year' | 'all'>('today');
   const [crmSearchQuery, setCrmSearchQuery] = useState<string>('');
   const [selectedCrmCustomer, setSelectedCrmCustomer] = useState<{ name: string; phone: string } | null>(null);
+  const [trashOrders, setTrashOrders] = useState<(Order & TrashOrderLike)[]>([]);
+  const [showTrashModal, setShowTrashModal] = useState<boolean>(false);
+  const [isTrashBusy, setIsTrashBusy] = useState<boolean>(false);
 
   // 서버에 매장 설정 실시간 업데이트
   const updateStoreSettingsOnServer = async (partialSettings: any) => {
@@ -490,6 +496,104 @@ export default function KitchenDashboardPage() {
     }
   };
 
+  // 🛡️ 고객 장부(CRM) 개별 시험/가상 주문 삭제 (30일 안전 복구함 이동)
+  const handleDeleteSingleOrder = async (orderId: string, customerName?: string) => {
+    if (typeof window !== 'undefined') {
+      const ok = window.confirm(
+        `${customerName ? `[${customerName}] ` : ''}주문(#${orderId.slice(-6)})을 삭제하시겠습니까?\n삭제된 주문은 30일 안전 복구함(임시 휴지통)에 30일간 보관되며 언제든 복구할 수 있습니다.`
+      );
+      if (!ok) return;
+    }
+    setIsTrashBusy(true);
+    try {
+      const res = await fetch(`/api/orders?mode=live&id=${encodeURIComponent(orderId)}`, { method: 'DELETE' });
+      const json = await res.json();
+      if (res.ok && json.ok) {
+        if (Array.isArray(json.orders)) {
+          setOrders(json.orders.filter((o: Order) => !dismissedIds.includes(o.id)));
+        } else {
+          setOrders(prev => prev.filter(o => o.id !== orderId));
+        }
+        if (Array.isArray(json.trashOrders)) {
+          setTrashOrders(filterRecoverableTrashOrders(json.trashOrders));
+        }
+      }
+    } catch (e) {
+      console.error('Delete single order error:', e);
+    } finally {
+      setIsTrashBusy(false);
+    }
+  };
+
+  // 🛡️ 고객 장부(CRM) 내 특정 고객('시험중' 등)의 주문 일괄 삭제 (30일 안전 복구함 이동)
+  const handleDeleteCustomerOrders = async (customerName: string, customerOrders: Order[]) => {
+    if (!customerOrders.length) return;
+    if (typeof window !== 'undefined') {
+      const ok = window.confirm(
+        `[${customerName}] 고객의 주문 ${customerOrders.length}건을 모두 삭제하시겠습니까?\n실수로 지우더라도 30일 안전 복구함에서 30일 이내 언제든 복구할 수 있습니다.`
+      );
+      if (!ok) return;
+    }
+    setIsTrashBusy(true);
+    try {
+      let latestOrders: Order[] | null = null;
+      let latestTrash: any[] | null = null;
+      for (const ord of customerOrders) {
+        const res = await fetch(`/api/orders?mode=live&id=${encodeURIComponent(ord.id)}`, { method: 'DELETE' });
+        if (res.ok) {
+          const json = await res.json();
+          if (Array.isArray(json.orders)) latestOrders = json.orders;
+          if (Array.isArray(json.trashOrders)) latestTrash = json.trashOrders;
+        }
+      }
+      if (latestOrders) {
+        setOrders(latestOrders.filter(o => !dismissedIds.includes(o.id)));
+      } else {
+        const deletedSet = new Set(customerOrders.map(o => o.id));
+        setOrders(prev => prev.filter(o => !deletedSet.has(o.id)));
+      }
+      if (latestTrash) {
+        setTrashOrders(filterRecoverableTrashOrders(latestTrash));
+      }
+    } catch (e) {
+      console.error('Delete customer orders error:', e);
+    } finally {
+      setIsTrashBusy(false);
+    }
+  };
+
+  // ♻️ 30일 안전 복구함에서 실수 삭제 주문 즉시 복원
+  const handleRestoreOrder = async (orderId: string) => {
+    setIsTrashBusy(true);
+    try {
+      const res = await fetch('/api/orders?mode=live', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: orderId, action: 'restore' }),
+      });
+      const json = await res.json();
+      if (res.ok && json.ok) {
+        const nextDismissed = dismissedIds.filter(id => id !== orderId);
+        setDismissedIds(nextDismissed);
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('youngwol_live_dismissed_orders', JSON.stringify(nextDismissed));
+        }
+        if (Array.isArray(json.orders)) {
+          setOrders(json.orders.filter((o: Order) => !nextDismissed.includes(o.id)));
+        }
+        if (Array.isArray(json.trashOrders)) {
+          setTrashOrders(filterRecoverableTrashOrders(json.trashOrders));
+        } else {
+          setTrashOrders(prev => prev.filter(t => t.id !== orderId));
+        }
+      }
+    } catch (e) {
+      console.error('Restore order error:', e);
+    } finally {
+      setIsTrashBusy(false);
+    }
+  };
+
   // 중앙 서버 실시간 주문 Polling 및 동기화 (관리자 인증 시에만 수행)
   const loadOrders = async (): Promise<boolean> => {
     try {
@@ -513,6 +617,9 @@ export default function KitchenDashboardPage() {
         }
 
         if (json.ok) {
+          if (Array.isArray(json.trashOrders)) {
+            setTrashOrders(filterRecoverableTrashOrders(json.trashOrders));
+          }
           if (Array.isArray(json.orders)) {
             const serverOrders: Order[] = json.orders;
             
@@ -2711,6 +2818,19 @@ export default function KitchenDashboardPage() {
                 ))}
               </div>
 
+              {/* 30일 안전 복구함(임시 휴지통) 버튼 */}
+              <button
+                type="button"
+                onClick={() => setShowTrashModal(true)}
+                className="h-9 px-3.5 bg-[#241712] hover:bg-[#32201a] border border-amber-700/60 text-amber-300 text-xs font-black rounded-xl flex items-center gap-1.5 transition-all shadow-md active:scale-95"
+                title="실수로 삭제한 주문을 30일 이내에 즉시 복구할 수 있는 안전 휴지통"
+              >
+                <span>🗑️ 30일 안전 복구함</span>
+                <span className="bg-amber-500/20 text-amber-300 px-1.5 py-0.5 rounded-full text-[10px] font-mono">
+                  {trashOrders.length}건
+                </span>
+              </button>
+
               {/* 엑셀 다운로드 버튼 */}
               <button
                 type="button"
@@ -2889,6 +3009,19 @@ export default function KitchenDashboardPage() {
                 />
               </div>
 
+              {/* 30일 안전 복구함(임시 휴지통) 버튼 */}
+              <button
+                type="button"
+                onClick={() => setShowTrashModal(true)}
+                className="h-9 px-3.5 bg-[#241712] hover:bg-[#32201a] border border-amber-700/60 text-amber-300 text-xs font-black rounded-xl flex items-center gap-1.5 transition-all shadow-md active:scale-95"
+                title="실수로 삭제한 주문을 30일 이내에 즉시 복구할 수 있는 안전 휴지통"
+              >
+                <span>🗑️ 30일 안전 복구함</span>
+                <span className="bg-amber-500/20 text-amber-300 px-1.5 py-0.5 rounded-full text-[10px] font-mono">
+                  {trashOrders.length}건
+                </span>
+              </button>
+
               {/* 엑셀 다운로드 버튼 */}
               <button
                 type="button"
@@ -2968,7 +3101,7 @@ export default function KitchenDashboardPage() {
                             <th className="py-3 px-4 font-bold text-right">총 누적 결제액</th>
                             <th className="py-3 px-4 font-bold text-right">누적 포인트 (2%)</th>
                             <th className="py-3 px-4 font-bold">최근 주문 일시</th>
-                            <th className="py-3 px-4 font-bold text-center">상세 이력</th>
+                            <th className="py-3 px-4 font-bold text-center">이력 / 삭제</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[#2d1d19]">
@@ -3001,13 +3134,24 @@ export default function KitchenDashboardPage() {
                                 {c.lastOrderDate || '-'}
                               </td>
                               <td className="py-3 px-4 text-center">
-                                <button
-                                  type="button"
-                                  onClick={() => setSelectedCrmCustomer({ name: c.name, phone: c.phone })}
-                                  className="px-2.5 py-1 bg-[#241712] hover:bg-[#32201a] border border-[#f39c12]/40 text-[#f39c12] text-[11px] font-bold rounded-lg transition-all"
-                                >
-                                  🔍 주문 이력 ({c.orders.length})
-                                </button>
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedCrmCustomer({ name: c.name, phone: c.phone })}
+                                    className="px-2.5 py-1 bg-[#241712] hover:bg-[#32201a] border border-[#f39c12]/40 text-[#f39c12] text-[11px] font-bold rounded-lg transition-all"
+                                  >
+                                    🔍 주문 이력 ({c.orders.length})
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isTrashBusy}
+                                    onClick={() => handleDeleteCustomerOrders(c.name, c.orders)}
+                                    className="px-2 py-1 bg-rose-950/50 hover:bg-rose-900 border border-rose-700/60 text-rose-300 hover:text-white text-[11px] font-bold rounded-lg transition-all disabled:opacity-50"
+                                    title="이 고객의 시험/가상 주문을 30일 안전 복구함으로 이동해 장부에서 정리합니다."
+                                  >
+                                    🗑️ 삭제
+                                  </button>
+                                </div>
                               </td>
                             </tr>
                           ))}
@@ -3618,6 +3762,15 @@ export default function KitchenDashboardPage() {
                         }`}>
                           {o.status === 'done' ? '완료' : o.status === 'cancelled' ? '거절' : '조리/대기'}
                         </span>
+                        <button
+                          type="button"
+                          disabled={isTrashBusy}
+                          onClick={() => handleDeleteSingleOrder(o.id, o.name)}
+                          className="ml-1 px-1.5 py-0.5 rounded bg-rose-950/60 hover:bg-rose-800 border border-rose-700/60 text-rose-300 hover:text-white text-[10px] font-bold transition-colors disabled:opacity-50"
+                          title="이 주문만 30일 안전 복구함으로 이동"
+                        >
+                          🗑️ 삭제
+                        </button>
                       </div>
                     </div>
 
@@ -3644,6 +3797,82 @@ export default function KitchenDashboardPage() {
               <button
                 type="button"
                 onClick={() => setSelectedCrmCustomer(null)}
+                className="w-full h-10 bg-slate-900 border border-[#3d2c27] hover:bg-slate-800 text-slate-300 font-bold rounded-xl text-xs"
+              >
+                닫기
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 30일 안전 복구함(임시 휴지통) 모달 */}
+      {showTrashModal && (
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-[#1c1310] border-2 border-amber-500/60 rounded-3xl p-6 w-full max-w-lg max-h-[85vh] flex flex-col space-y-4 shadow-2xl relative text-left">
+            <button
+              type="button"
+              onClick={() => setShowTrashModal(false)}
+              className="absolute top-4 right-4 text-slate-400 hover:text-white text-xl font-bold"
+            >
+              ×
+            </button>
+
+            <div>
+              <span className="text-[10px] font-black text-amber-300 bg-amber-950/60 px-2 py-0.5 rounded-full border border-amber-800">
+                30-Day Safe Recovery Bin
+              </span>
+              <h3 className="text-base font-extrabold text-white mt-1">
+                🗑️ 30일 안전 복구함 (임시 휴지통)
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                실수로 삭제한 진짜 손님 주문도 30일 이내에는 언제든 클릭 한 번으로 즉시 복구됩니다.
+              </p>
+            </div>
+
+            <div className="flex-1 overflow-y-auto space-y-2.5 pr-1 text-xs">
+              {trashOrders.length === 0 ? (
+                <div className="py-10 text-center text-slate-500">
+                  현재 30일 안전 복구함에 보관 중인 삭제 주문이 없습니다.
+                </div>
+              ) : (
+                trashOrders.map((t) => {
+                  const remainDays = getTrashRemainingDays(t.removedAt);
+                  return (
+                    <div key={t.id} className="bg-[#140b09] border border-[#3d2c27] rounded-xl p-3.5 flex items-center justify-between gap-3">
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-extrabold text-white">{t.name || '고객'}</span>
+                          <span className="font-mono text-[11px] text-slate-400">{t.phone}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">
+                            D-{remainDays}일 남음
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-300 truncate">
+                          {(t.items || []).map(it => `${it.name}×${it.quantity}`).join(', ') || `#${t.id.slice(-6)}`}
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-400">
+                          {(t.total || 0).toLocaleString()}원 • {t.timestamp}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isTrashBusy}
+                        onClick={() => handleRestoreOrder(t.id)}
+                        className="shrink-0 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-black rounded-lg transition-all disabled:opacity-50"
+                      >
+                        ♻️ 즉시 복구
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="pt-2">
+              <button
+                type="button"
+                onClick={() => setShowTrashModal(false)}
                 className="w-full h-10 bg-slate-900 border border-[#3d2c27] hover:bg-slate-800 text-slate-300 font-bold rounded-xl text-xs"
               >
                 닫기

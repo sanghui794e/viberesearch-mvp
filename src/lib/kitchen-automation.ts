@@ -24,6 +24,35 @@ export interface KitchenOrderLike {
   createdAt?: number;
 }
 
+export const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+
+export interface TrashOrderLike extends KitchenOrderLike {
+  removedAt?: number;
+}
+
+/**
+ * 30일 안전 복구함(임시 휴지통) 유효 주문 필터:
+ * - 삭제 시각(removedAt) 기준 30일 이내의 주문만 반환하고 최신 삭제순으로 정렬합니다.
+ */
+export function filterRecoverableTrashOrders<T extends TrashOrderLike>(
+  trashOrders: T[],
+  nowMs: number = Date.now()
+): T[] {
+  return (trashOrders || [])
+    .filter((o) => {
+      const removedAt = typeof o?.removedAt === 'number' && Number.isFinite(o.removedAt) ? o.removedAt : 0;
+      return removedAt > 0 && nowMs - removedAt >= 0 && nowMs - removedAt <= THIRTY_DAYS_MS;
+    })
+    .sort((a, b) => (b.removedAt || 0) - (a.removedAt || 0));
+}
+
+export function getTrashRemainingDays(removedAt?: number, nowMs: number = Date.now()): number {
+  if (!removedAt || !Number.isFinite(removedAt)) return 0;
+  const remaining = THIRTY_DAYS_MS - Math.max(0, nowMs - removedAt);
+  if (remaining <= 0) return 0;
+  return Math.max(1, Math.ceil(remaining / (24 * 60 * 60 * 1000)));
+}
+
 export interface CrmCustomerSummary<T extends KitchenOrderLike = KitchenOrderLike> {
   name: string;
   phone: string;
