@@ -3,6 +3,10 @@
 import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import {
+  getBoostedAudioDestination,
+  playBoostedAudioElement,
+} from '@/lib/kitchen-audio';
+import {
   filterKdsDisplayOrders,
   filterAnalyticsOrdersByPeriod,
   buildCrmCustomerList,
@@ -937,18 +941,19 @@ export default function KitchenDashboardPage() {
       setIsAudioUnlocked(true);
 
       const now = audioCtx.currentTime;
+      const boostedDest = getBoostedAudioDestination(audioCtx);
 
-      // 1. 배민 스타일 띵동 (2단 카랑카랑한 차임벨)
+      // 1. 배민 스타일 띵동 (2단 카랑카랑한 차임벨 - 200%/+6dB 소음 돌파 증폭)
       if (typeToPlay === 'baemin') {
         // 첫 번째 톤 (도 C5: 523Hz)
         const osc1 = audioCtx.createOscillator();
         const gain1 = audioCtx.createGain();
         osc1.type = 'sine';
         osc1.frequency.setValueAtTime(523.25, now);
-        gain1.gain.setValueAtTime(vol * 0.4, now);
+        gain1.gain.setValueAtTime(Math.max(0.65, vol * 0.8), now);
         gain1.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
         osc1.connect(gain1);
-        gain1.connect(audioCtx.destination);
+        gain1.connect(boostedDest);
         osc1.start(now);
         osc1.stop(now + 0.45);
 
@@ -960,16 +965,16 @@ export default function KitchenDashboardPage() {
             const gain2 = audioCtx.createGain();
             osc2.type = 'triangle';
             osc2.frequency.setValueAtTime(783.99, now2);
-            gain2.gain.setValueAtTime(vol * 0.5, now2);
+            gain2.gain.setValueAtTime(Math.max(0.75, vol * 0.9), now2);
             gain2.gain.exponentialRampToValueAtTime(0.001, now2 + 0.7);
             osc2.connect(gain2);
-            gain2.connect(audioCtx.destination);
+            gain2.connect(boostedDest);
             osc2.start(now2);
             osc2.stop(now2 + 0.7);
           } catch (e) {}
         }, 160);
       } 
-      // 2. 매장 카운터 벨 (땡~~ 맑고 높은 종소리)
+      // 2. 매장 카운터 벨 (땡~~ 맑고 높은 종소리 - 200%/+6dB 소음 돌파 증폭)
       else if (typeToPlay === 'bell') {
         const osc1 = audioCtx.createOscillator();
         const osc2 = audioCtx.createOscillator();
@@ -978,17 +983,17 @@ export default function KitchenDashboardPage() {
         osc2.type = 'sine';
         osc1.frequency.setValueAtTime(1046.5, now); // C6
         osc2.frequency.setValueAtTime(2093.0, now); // C7 (배음)
-        gain.gain.setValueAtTime(vol * 0.45, now);
+        gain.gain.setValueAtTime(Math.max(0.75, vol * 0.85), now);
         gain.gain.exponentialRampToValueAtTime(0.001, now + 1.2);
         osc1.connect(gain);
         osc2.connect(gain);
-        gain.connect(audioCtx.destination);
+        gain.connect(boostedDest);
         osc1.start(now);
         osc2.start(now);
         osc1.stop(now + 1.2);
         osc2.stop(now + 1.2);
       }
-      // 3. 주방 비상 경보 (삐-삐-삐 3연타)
+      // 3. 주방 비상 경보 (삐-삐-삐 3연타 - 200%/+6dB 소음 돌파 증폭)
       else if (typeToPlay === 'siren') {
         [0, 180, 360].forEach((delay) => {
           setTimeout(() => {
@@ -998,17 +1003,17 @@ export default function KitchenDashboardPage() {
               const gain = audioCtx.createGain();
               osc.type = 'square';
               osc.frequency.setValueAtTime(880, nowS); // A5
-              gain.gain.setValueAtTime(vol * 0.25, nowS);
+              gain.gain.setValueAtTime(Math.max(0.55, vol * 0.65), nowS);
               gain.gain.exponentialRampToValueAtTime(0.001, nowS + 0.14);
               osc.connect(gain);
-              gain.connect(audioCtx.destination);
+              gain.connect(boostedDest);
               osc.start(nowS);
               osc.stop(nowS + 0.14);
             } catch (e) {}
           }, delay);
         });
       }
-      // 4. 경쾌한 팡파레 멜로디 (도-미-솔-도)
+      // 4. 경쾌한 팡파레 멜로디 (도-미-솔-도 - 200%/+6dB 소음 돌파 증폭)
       else if (typeToPlay === 'fanfare') {
         const notes = [523.25, 659.25, 783.99, 1046.5];
         notes.forEach((freq, idx) => {
@@ -1019,27 +1024,27 @@ export default function KitchenDashboardPage() {
               const gain = audioCtx.createGain();
               osc.type = 'sine';
               osc.frequency.setValueAtTime(freq, nowF);
-              gain.gain.setValueAtTime(vol * 0.35, nowF);
+              gain.gain.setValueAtTime(Math.max(0.65, vol * 0.8), nowF);
               gain.gain.exponentialRampToValueAtTime(0.001, nowF + (idx === 3 ? 0.6 : 0.2));
               osc.connect(gain);
-              gain.connect(audioCtx.destination);
+              gain.connect(boostedDest);
               osc.start(nowF);
               osc.stop(nowF + (idx === 3 ? 0.6 : 0.2));
             } catch (e) {}
           }, idx * 130);
         });
       }
-      // 5. 한국어 음성 안내 (TTS)
+      // 5. 한국어 음성 안내 (TTS + 200%/+6dB 강제 증폭)
       else if (typeToPlay === 'voice') {
         // 먼저 카랑카랑한 2단 차임벨 효과음으로 주방 이목 집중
         const osc1 = audioCtx.createOscillator();
         const gain1 = audioCtx.createGain();
         osc1.type = 'sine';
         osc1.frequency.setValueAtTime(523.25, now);
-        gain1.gain.setValueAtTime(vol * 0.4, now);
+        gain1.gain.setValueAtTime(Math.max(0.65, vol * 0.8), now);
         gain1.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
         osc1.connect(gain1);
-        gain1.connect(audioCtx.destination);
+        gain1.connect(boostedDest);
         osc1.start(now);
         osc1.stop(now + 0.35);
 
@@ -1050,34 +1055,24 @@ export default function KitchenDashboardPage() {
             const gain2 = audioCtx.createGain();
             osc2.type = 'triangle';
             osc2.frequency.setValueAtTime(783.99, now2);
-            gain2.gain.setValueAtTime(vol * 0.5, now2);
+            gain2.gain.setValueAtTime(Math.max(0.75, vol * 0.9), now2);
             gain2.gain.exponentialRampToValueAtTime(0.001, now2 + 0.5);
             osc2.connect(gain2);
-            gain2.connect(audioCtx.destination);
+            gain2.connect(boostedDest);
             osc2.start(now2);
             osc2.stop(now2 + 0.5);
           } catch (e) {}
         }, 120);
 
-        // 2. 0.35초 뒤 실물 고음질 한국어 음성 파일 직통 재생 (크롬 TTS 씹힘 버그 100% 원천 해결)
+        // 2. 0.35초 뒤 실물 고음질 한국어 음성 파일 200%(+6dB) 강제 증폭 재생
         setTimeout(() => {
           try {
             const audioElem = document.getElementById('kds-voice-player') as HTMLAudioElement;
             if (audioElem) {
-              audioElem.currentTime = 0;
-              audioElem.volume = Math.min(1.0, Math.max(0.7, vol));
-              const playPromise = audioElem.play();
-              if (playPromise !== undefined) {
-                playPromise.catch(() => {
-                  playFallbackSpeech(vol);
-                });
-              }
+              playBoostedAudioElement(audioCtx, audioElem, () => playFallbackSpeech(vol));
             } else {
               const audioObj = new Audio('/audio/60gye_order_alert.wav');
-              audioObj.volume = Math.min(1.0, Math.max(0.7, vol));
-              audioObj.play().catch(() => {
-                playFallbackSpeech(vol);
-              });
+              playBoostedAudioElement(audioCtx, audioObj, () => playFallbackSpeech(vol));
             }
           } catch {
             playFallbackSpeech(vol);
@@ -1098,6 +1093,7 @@ export default function KitchenDashboardPage() {
         if (!audioCtxRef.current) audioCtxRef.current = new AudioCtx();
         const audioCtx = audioCtxRef.current;
         if (audioCtx.state === 'suspended') audioCtx.resume();
+        const boostedDest = getBoostedAudioDestination(audioCtx);
         const notes = [523.25, 659.25, 783.99, 1046.5];
         notes.forEach((freq, idx) => {
           setTimeout(() => {
@@ -1107,10 +1103,10 @@ export default function KitchenDashboardPage() {
               const gain = audioCtx.createGain();
               osc.type = 'triangle';
               osc.frequency.setValueAtTime(freq, nowN);
-              gain.gain.setValueAtTime(vol * 0.45, nowN);
+              gain.gain.setValueAtTime(Math.max(0.75, vol * 0.85), nowN);
               gain.gain.exponentialRampToValueAtTime(0.001, nowN + 0.28);
               osc.connect(gain);
-              gain.connect(audioCtx.destination);
+              gain.connect(boostedDest);
               osc.start(nowN);
               osc.stop(nowN + 0.28);
             } catch {}
@@ -1125,7 +1121,7 @@ export default function KitchenDashboardPage() {
           if (window.speechSynthesis.paused) window.speechSynthesis.resume();
           const utter = new SpeechSynthesisUtterance('주의! 추가 주문이 접수되었습니다. 기존 주문과 합포장을 확인해 주세요!');
           utter.lang = 'ko-KR';
-          utter.volume = Math.min(1, Math.max(0.85, vol * 1.5));
+          utter.volume = 1.0;
           utter.rate = 1.0;
           window.speechSynthesis.speak(utter);
         } catch {}
@@ -1134,16 +1130,13 @@ export default function KitchenDashboardPage() {
 
     setTimeout(() => {
       try {
+        const audioCtx = audioCtxRef.current;
         const audioElem = document.getElementById('kds-additional-voice-player') as HTMLAudioElement;
         if (audioElem) {
-          audioElem.currentTime = 0;
-          audioElem.volume = Math.min(1.0, Math.max(0.75, vol));
-          const p = audioElem.play();
-          if (p !== undefined) p.catch(() => speakFallback());
+          playBoostedAudioElement(audioCtx, audioElem, speakFallback);
         } else {
           const obj = new Audio('/audio/60gye_additional_order_alert.wav');
-          obj.volume = Math.min(1.0, Math.max(0.75, vol));
-          obj.play().catch(() => speakFallback());
+          playBoostedAudioElement(audioCtx, obj, speakFallback);
         }
       } catch {
         speakFallback();
