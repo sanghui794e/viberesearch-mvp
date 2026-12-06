@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
+import { createRapidTouchGuard } from '@/lib/order-guard';
 import Link from 'next/link';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
@@ -752,11 +753,16 @@ export default function G60gyeDemoPage() {
   // 트래킹 상태
   const [trackStep, setTrackStep] = useState<number>(1);
 
-  // 🛡️ [안건 3번] 이중 주문 방어 (연타 잠금 + 멱등성 키 + 15분 내 재주문 확인 팝업)
+  // 🛡️ [안건 3번] 이중 주문 방어 (연타 잠금 + 멱등성 키 + 15분 내 재주문 확인 팝업 + 0.4초 오터치 차단 + 최종 확인)
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const isSubmittingRef = useRef<boolean>(false);
   const pendingRequestIdRef = useRef<string>('');
   const processedRequestIdsRef = useRef<Set<string>>(new Set());
+  const lastTouchGuardRef = useRef<((key: string, windowMs?: number) => boolean) | null>(null);
+  if (!lastTouchGuardRef.current) {
+    lastTouchGuardRef.current = createRapidTouchGuard(400);
+  }
+  const [finalConfirmModalOpen, setFinalConfirmModalOpen] = useState<boolean>(false);
   const [duplicateConfirmModal, setDuplicateConfirmModal] = useState<{
     open: boolean;
     prevOrder: any;
@@ -764,6 +770,10 @@ export default function G60gyeDemoPage() {
     canCombine: boolean;
     mismatchReason: string;
   } | null>(null);
+
+  const shouldBlockRapidTouch = (key: string, windowMs = 400) => {
+    return lastTouchGuardRef.current ? lastTouchGuardRef.current(key, windowMs) : false;
+  };
 
   // 메뉴 기본 타입 초기화
   useEffect(() => {
@@ -936,8 +946,10 @@ export default function G60gyeDemoPage() {
     addRecommendedToCart([spec]);
   };
 
-  // 일반 치킨 장바구니 추가
+  // 일반 치킨 장바구니 추가 (0.4초 동일 메뉴 오터치 방어)
   const addMenuToCart = (menu: Menu) => {
+    if (shouldBlockRapidTouch(`add:${menu.id}`, 400)) return;
+    pendingRequestIdRef.current = '';
     if (menu.isHalfAndHalf) {
       setShowHalfModal(true);
       return;
@@ -991,8 +1003,10 @@ export default function G60gyeDemoPage() {
     setShowCartSheet(true);
   };
 
-  // 내 맘대로 반반치킨 모달에서 장바구니 담기
+  // 내 맘대로 반반치킨 모달에서 장바구니 담기 (0.4초 오터치 방어)
   const handleAddHalfToCart = () => {
+    if (shouldBlockRapidTouch('add:half_custom', 400)) return;
+    pendingRequestIdRef.current = '';
     const halfMenu = menuList.find(m => m.id === 'half_custom')!;
     const price = calculateHalfPrice(halfFlavor1, halfFlavor2, halfType);
     const detailStr = `[반반] ${halfFlavor1} 반 + ${halfFlavor2} 반 (${halfType})`;
@@ -1056,6 +1070,8 @@ export default function G60gyeDemoPage() {
   };
 
   const updateCartQty = (menuId: string, type: string, delta: number, customDetails?: string) => {
+    if (shouldBlockRapidTouch(`qty:${menuId}:${type}:${delta}`, 350)) return;
+    pendingRequestIdRef.current = '';
     const updated = cart.map(item => {
       const isMatch = item.menu.id === menuId && item.selectedType === type && item.customDetails === customDetails;
       if (isMatch) {
@@ -1068,6 +1084,7 @@ export default function G60gyeDemoPage() {
   };
 
   const removeFromCart = (menuId: string, type: string, customDetails?: string) => {
+    pendingRequestIdRef.current = '';
     setCart(cart.filter(item => !(item.menu.id === menuId && item.selectedType === type && item.customDetails === customDetails)));
   };
 
@@ -1585,7 +1602,10 @@ export default function G60gyeDemoPage() {
         : '';
 
       try {
-        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': clientRequestId
+        };
         if (parentOrderToken) headers['x-parent-order-token'] = parentOrderToken;
 
         const orderRes = await fetch('/api/orders?mode=live', {
@@ -1719,23 +1739,26 @@ export default function G60gyeDemoPage() {
       return;
     }
 
-    const recentMatch = await findRecentActiveOrderForConfirm();
-    if (recentMatch) {
-      setDuplicateConfirmModal({
-        open: true,
-        prevOrder: recentMatch.prevOrder,
-        elapsedMin: recentMatch.elapsedMin,
-        canCombine: recentMatch.canCombine,
-        mismatchReason: recentMatch.mismatchReason
-      });
-      return;
-    }
+    isSubmittingRef.current = true;
+    setIsSubmitting(true);
+    try {
+      const recentMatch = await findRecentActiveOrderForConfirm();
+      if (recentMatch) {
+        setDuplicateConfirmModal({
+          open: true,
+          prevOrder: recentMatch.prevOrder,
+          elapsedMin: recentMatch.elapsedMin,
+          canCombine: recentMatch.canCombine,
+          mismatchReason: recentMatch.mismatchReason
+        });
+        return;
+      }
 
-    await executeOrderSubmission({
-      isAdditionalOrder: false,
-      combinePackaging: false,
-      parentOrderId: ''
-    });
+      setFinalConfirmModalOpen(true);
+    } finally {
+      isSubmittingRef.current = false;
+      setIsSubmitting(false);
+    }
   };
 
   useEffect(() => {
@@ -4280,6 +4303,7 @@ export default function G60gyeDemoPage() {
                   type="button"
                   disabled={isSubmitting}
                   onClick={async () => {
+                    if (isSubmittingRef.current) return;
                     const prev = duplicateConfirmModal.prevOrder;
                     const canCombine = duplicateConfirmModal.canCombine;
                     setDuplicateConfirmModal(null);
@@ -4302,6 +4326,68 @@ export default function G60gyeDemoPage() {
                   className="w-full h-9 text-slate-400 hover:text-white text-[11px] font-bold"
                 >
                   닫고 주문서 다시 보기
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* 주문 직전 최종 확인 모달 (2번 터치·오주문 방어) */}
+      <AnimatePresence>
+        {finalConfirmModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="w-full max-w-sm bg-[#1b110f] border-2 border-[#f39c12] rounded-2xl p-5 shadow-2xl space-y-4 text-left"
+            >
+              <div className="space-y-1">
+                <span className="inline-block px-2 py-0.5 rounded-full bg-[#f39c12]/20 text-[#f39c12] text-[10px] font-black">
+                  주문 최종 확인
+                </span>
+                <h3 className="text-base font-black text-white">선택하신 메뉴와 금액을 확인해 주세요</h3>
+                <p className="text-[11px] text-slate-400">
+                  수령 방식: <strong className="text-amber-300">{orderType === 'delivery' ? '배달 주문' : `방문 포장 (${pickupTime})`}</strong>
+                </p>
+              </div>
+              <div className="max-h-40 overflow-y-auto bg-[#120b09] border border-[#3d2c27] rounded-xl p-3 space-y-1.5 text-xs">
+                {cart.map((item, idx) => (
+                  <div key={idx} className="flex justify-between gap-2 text-slate-200">
+                    <span className="truncate">{item.menu.name} ({item.selectedType}) × {item.quantity}</span>
+                    <span className="font-bold shrink-0">{(item.selectedPrice * item.quantity).toLocaleString()}원</span>
+                  </div>
+                ))}
+                <div className="border-t border-[#2d1f1b] pt-2 mt-2 flex justify-between font-black text-sm text-[#f39c12]">
+                  <span>총 {cart.reduce((s, i) => s + i.quantity, 0)}개 결제 금액</span>
+                  <span>{getTotalPrice().toLocaleString()}원</span>
+                </div>
+              </div>
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={async () => {
+                    if (isSubmittingRef.current) return;
+                    setFinalConfirmModalOpen(false);
+                    await executeOrderSubmission({
+                      isAdditionalOrder: false,
+                      combinePackaging: false,
+                      parentOrderId: ''
+                    });
+                  }}
+                  className="w-full h-12 bg-[#f39c12] hover:bg-[#e67e22] disabled:bg-amber-700/60 text-[#1a1210] font-black rounded-xl text-xs shadow-lg"
+                >
+                  {isSubmitting ? '⏳ 주문 접수 중...' : `✅ ${getTotalPrice().toLocaleString()}원 최종 주문하기`}
+                </button>
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={() => setFinalConfirmModalOpen(false)}
+                  className="w-full h-9 text-slate-400 hover:text-white text-[11px] font-bold"
+                >
+                  취소하고 주문서 다시 보기
                 </button>
               </div>
             </motion.div>

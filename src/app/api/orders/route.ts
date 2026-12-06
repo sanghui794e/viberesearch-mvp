@@ -1,5 +1,6 @@
 import { INITIAL_MOCK_ORDERS } from '@/app/demo/60gye/kitchen/mockData';
 import { NextRequest, NextResponse } from 'next/server';
+import { extractIdempotencyKey } from '@/lib/order-guard';
 import crypto from 'crypto';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import {
@@ -797,9 +798,7 @@ export async function POST(req: NextRequest) {
       }, { status: 403 });
     }
 
-    const clientRequestId = typeof body.clientRequestId === 'string'
-      ? body.clientRequestId.trim().slice(0, 120)
-      : '';
+    const clientRequestId = extractIdempotencyKey(body.clientRequestId, req.headers.get('idempotency-key'));
     const lockKey = clientRequestId ? `${mode}:${clientRequestId}` : '';
     const inFlightMap = globalThis.__youngwol_inflight_orders__!;
     const recentReqMap = globalThis.__youngwol_recent_req_ids__!;
