@@ -1262,6 +1262,17 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ ok: false, error: 'Order ID is required' }, { status: 400 });
     }
 
+    let bodyOrder: any = null;
+    try {
+      const text = await req.text();
+      if (text) {
+        const parsed = JSON.parse(text);
+        if (parsed && typeof parsed === 'object' && parsed.order) {
+          bodyOrder = parsed.order;
+        }
+      }
+    } catch {}
+
     const supabase = getOrdersSupabaseClient();
     if (supabase) {
       const nowMs = Date.now();
@@ -1273,7 +1284,7 @@ export async function DELETE(req: NextRequest) {
         .maybeSingle();
 
       if (existingRow) {
-        const nextPayload = { ...((existingRow as any).payload || { id }), removedAt: nowMs };
+        const nextPayload = { ...((existingRow as any).payload || bodyOrder || { id }), removedAt: nowMs };
         const { error } = await supabase
           .from('youngwol_orders')
           .update({ removed: true, payload: nextPayload, updated_at: new Date().toISOString() })
@@ -1283,18 +1294,18 @@ export async function DELETE(req: NextRequest) {
           throw new Error(`수파베이스 주문 삭제 실패: ${error.message}`);
         }
       } else {
-        // 전환 이전 Gist 과거 시험 주문도 removed: true로 기록해 유령 재등장을 원천 차단하고 30일 복구함에 보관
+        // 전환 이전 Gist 과거 주문 또는 브라우저 모의 주문도 removed: true로 기록해 유령 재등장을 원천 차단하고 30일 복구함에 보관
         const cfg = getModeConfig(mode);
         const legacyOrders = await fetchLegacyGistOrdersCached(mode, cfg.fileName, nowMs);
-        const legacyTarget = legacyOrders.find((lo: any) => String(lo?.id || '') === id) || { id };
-        const nextPayload = { ...legacyTarget, removedAt: nowMs };
+        const legacyTarget = legacyOrders.find((lo: any) => String(lo?.id || '') === id) || bodyOrder || { id };
+        const nextPayload = { ...legacyTarget, id, removedAt: nowMs };
         const { error } = await supabase
           .from('youngwol_orders')
           .upsert({
             id,
             mode,
-            created_at_ms: extractOrderCreatedAtMs(legacyTarget),
-            status: legacyTarget.status || 'done',
+            client_request_id: legacyTarget.clientRequestId || null,
+            created_at_ms: extractOrderCreatedAtMs(legacyTarget) || nowMs,
             removed: true,
             payload: nextPayload,
             updated_at: new Date().toISOString(),

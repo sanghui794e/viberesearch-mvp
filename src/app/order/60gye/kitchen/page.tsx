@@ -323,6 +323,7 @@ export default function KitchenDashboardPage() {
 
   // 🛡️ 고객 장부(CRM) 개별 시험/가상 주문 삭제 (30일 안전 복구함 이동)
   const handleDeleteSingleOrder = async (orderId: string, customerName?: string) => {
+    const targetOrder = orders.find(o => o.id === orderId);
     if (typeof window !== 'undefined') {
       const ok = window.confirm(
         `${customerName ? `[${customerName}] ` : ''}주문(#${orderId.slice(-6)})을 삭제하시겠습니까?\n삭제된 주문은 30일 안전 복구함(임시 휴지통)에 30일간 보관되며 언제든 복구할 수 있습니다.`
@@ -331,17 +332,41 @@ export default function KitchenDashboardPage() {
     }
     setIsTrashBusy(true);
     try {
-      const res = await fetch(`/api/orders?mode=live&id=${encodeURIComponent(orderId)}`, { method: 'DELETE' });
+      const res = await fetch(`/api/orders?mode=live&id=${encodeURIComponent(orderId)}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ order: targetOrder || { id: orderId } }),
+      });
       const json = await res.json();
-      if (res.ok && json.ok) {
-        if (Array.isArray(json.orders)) {
-          setOrders(json.orders.filter((o: Order) => !dismissedIds.includes(o.id)));
-        } else {
-          setOrders(prev => prev.filter(o => o.id !== orderId));
+      if (!res.ok || !json.ok) {
+        if (typeof window !== 'undefined') {
+          window.alert(`주문 삭제 중 오류가 발생했습니다: ${json.message || json.error || res.status}`);
         }
-        if (Array.isArray(json.trashOrders)) {
-          setTrashOrders(filterRecoverableTrashOrders(json.trashOrders));
+        return;
+      }
+
+      const nextDismissed = Array.from(new Set([...dismissedIds, orderId]));
+      setDismissedIds(nextDismissed);
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('youngwol_live_dismissed_orders', JSON.stringify(nextDismissed));
+        try {
+          const storedM = JSON.parse(localStorage.getItem('youngwol_mock_test_orders') || '[]');
+          const filteredM = storedM.filter((m: Order) => m.id !== orderId);
+          localStorage.setItem('youngwol_mock_test_orders', JSON.stringify(filteredM));
+        } catch {}
+      }
+
+      if (Array.isArray(json.orders)) {
+        const nextOrders = json.orders.filter((o: Order) => !nextDismissed.includes(o.id));
+        setOrders(nextOrders);
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('youngwol_live_orders', JSON.stringify(nextOrders));
         }
+      } else {
+        setOrders(prev => prev.filter(o => o.id !== orderId));
+      }
+      if (Array.isArray(json.trashOrders)) {
+        setTrashOrders(filterRecoverableTrashOrders(json.trashOrders));
       }
     } catch (e) {
       console.error('Delete single order error:', e);
@@ -363,19 +388,46 @@ export default function KitchenDashboardPage() {
     try {
       let latestOrders: Order[] | null = null;
       let latestTrash: any[] | null = null;
+      const deletedIds: string[] = [];
       for (const ord of customerOrders) {
-        const res = await fetch(`/api/orders?mode=live&id=${encodeURIComponent(ord.id)}`, { method: 'DELETE' });
-        if (res.ok) {
-          const json = await res.json();
-          if (Array.isArray(json.orders)) latestOrders = json.orders;
-          if (Array.isArray(json.trashOrders)) latestTrash = json.trashOrders;
+        const res = await fetch(`/api/orders?mode=live&id=${encodeURIComponent(ord.id)}`, {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ order: ord }),
+        });
+        const json = await res.json();
+        if (!res.ok || !json.ok) {
+          if (typeof window !== 'undefined') {
+            window.alert(`주문(#${ord.id.slice(-6)}) 삭제 실패: ${json.message || json.error || res.status}`);
+          }
+          continue;
         }
+        deletedIds.push(ord.id);
+        if (Array.isArray(json.orders)) latestOrders = json.orders;
+        if (Array.isArray(json.trashOrders)) latestTrash = json.trashOrders;
       }
-      if (latestOrders) {
-        setOrders(latestOrders.filter(o => !dismissedIds.includes(o.id)));
-      } else {
-        const deletedSet = new Set(customerOrders.map(o => o.id));
-        setOrders(prev => prev.filter(o => !deletedSet.has(o.id)));
+
+      if (deletedIds.length > 0) {
+        const deletedSet = new Set(deletedIds);
+        const nextDismissed = Array.from(new Set([...dismissedIds, ...deletedIds]));
+        setDismissedIds(nextDismissed);
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('youngwol_live_dismissed_orders', JSON.stringify(nextDismissed));
+          try {
+            const storedM = JSON.parse(localStorage.getItem('youngwol_mock_test_orders') || '[]');
+            const filteredM = storedM.filter((m: Order) => !deletedSet.has(m.id));
+            localStorage.setItem('youngwol_mock_test_orders', JSON.stringify(filteredM));
+          } catch {}
+        }
+        if (latestOrders) {
+          const nextOrders = latestOrders.filter(o => !nextDismissed.includes(o.id));
+          setOrders(nextOrders);
+          if (typeof window !== 'undefined') {
+            localStorage.setItem('youngwol_live_orders', JSON.stringify(nextOrders));
+          }
+        } else {
+          setOrders(prev => prev.filter(o => !deletedSet.has(o.id)));
+        }
       }
       if (latestTrash) {
         setTrashOrders(filterRecoverableTrashOrders(latestTrash));
