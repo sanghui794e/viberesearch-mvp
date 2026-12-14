@@ -385,8 +385,15 @@ const menuList: Menu[] = [
     spicy: 0,
     prices: [
       { type: '후라이드', price: 12800 },
-      { type: '양념/호랑이/고추/간지', price: 13800 },
-      { type: '크크크/크랑이/매운맛', price: 14800 },
+      { type: '양념', price: 13800 },
+      { type: '호랑이', price: 13800 },
+      { type: '고추', price: 13800 },
+      { type: '간지', price: 13800 },
+      { type: '크크크', price: 14800 },
+      { type: '크랑이', price: 14800 },
+      { type: '하하핫', price: 14800 },
+      { type: '푸하핫', price: 14800 },
+      { type: '더매운고추', price: 14800 },
       { type: '크크크 골드', price: 15800 }
     ]
   },
@@ -400,8 +407,15 @@ const menuList: Menu[] = [
     spicy: 0,
     prices: [
       { type: '후라이드', price: 12800 },
-      { type: '양념/호랑이/고추/간지', price: 13800 },
-      { type: '크크크/크랑이/매운맛', price: 14800 },
+      { type: '양념', price: 13800 },
+      { type: '호랑이', price: 13800 },
+      { type: '고추', price: 13800 },
+      { type: '간지', price: 13800 },
+      { type: '크크크', price: 14800 },
+      { type: '크랑이', price: 14800 },
+      { type: '하하핫', price: 14800 },
+      { type: '푸하핫', price: 14800 },
+      { type: '더매운고추', price: 14800 },
       { type: '크크크 골드', price: 15800 }
     ]
   },
@@ -415,8 +429,15 @@ const menuList: Menu[] = [
     spicy: 0,
     prices: [
       { type: '후라이드', price: 12800 },
-      { type: '양념/호랑이/고추/간지', price: 13800 },
-      { type: '크크크/크랑이/매운맛', price: 14800 },
+      { type: '양념', price: 13800 },
+      { type: '호랑이', price: 13800 },
+      { type: '고추', price: 13800 },
+      { type: '간지', price: 13800 },
+      { type: '크크크', price: 14800 },
+      { type: '크랑이', price: 14800 },
+      { type: '하하핫', price: 14800 },
+      { type: '푸하핫', price: 14800 },
+      { type: '더매운고추', price: 14800 },
       { type: '크크크 골드', price: 15800 }
     ]
   },
@@ -688,7 +709,7 @@ const menuList: Menu[] = [
     id: 'sauce_spicy',
     name: '아매워소스',
     category: '소스',
-    description: '한 방울울 찍어 먹어도 땀이 쏙 나는 극강의 화끈 매운맛 디핑소스',
+    description: '한 방울 찍어 먹어도 땀이 쏙 나는 극강의 화끈 매운맛 디핑소스',
     image: '',
     spicy: 3,
     prices: [{ type: '1개', price: 1500 }]
@@ -1567,28 +1588,30 @@ export default function G60gyeDemoPage() {
             setMyOrders(validOrders);
 
             const latestId = localStorage.getItem('youngwol_latest_order_id');
+            const isActiveStatus = (st?: string) => st !== 'cancelled' && st !== 'done';
             if (latestId && !dismissed.includes(latestId)) {
               const found = validOrders.find((o: any) => o.id === latestId);
-              if (found) {
+              if (found && isActiveStatus(found.status)) {
                 setRecentOrder(found);
                 if (!currentOrderId) {
                   setCurrentOrderId(found.id);
                   setCurrentOrderState(found);
                 }
                 return;
+              } else if (found && found.status === 'done') {
+                // 이미 완료된 이전 주문은 새 접속 화면(Step 1)에 남지 않도록 정리
+                localStorage.removeItem('youngwol_latest_order_id');
               }
-            } else {
-              // latestId가 없을 때는 취소된 주문을 띄우지 않고,
-              // 오직 활성 진행 중인 주문(대기/조리/완료)만 가져옴
-              const activeOrder = validOrders.find((o: any) => o.status !== 'cancelled');
-              if (activeOrder) {
-                setRecentOrder(activeOrder);
-                if (!currentOrderId) {
-                  setCurrentOrderId(activeOrder.id);
-                  setCurrentOrderState(activeOrder);
-                }
-                return;
+            }
+            // latestId가 없거나 완료된 경우, 현재 활성 진행 중인 주문(대기/접수/조리)만 가져옴
+            const activeOrder = validOrders.find((o: any) => isActiveStatus(o.status));
+            if (activeOrder) {
+              setRecentOrder(activeOrder);
+              if (!currentOrderId) {
+                setCurrentOrderId(activeOrder.id);
+                setCurrentOrderState(activeOrder);
               }
+              return;
             }
           }
         }
@@ -2028,7 +2051,7 @@ export default function G60gyeDemoPage() {
   };
 
   useEffect(() => {
-    if (currentStep === 3) {
+    if (currentStep === 1 || currentStep === 3) {
       const syncStatus = async () => {
         const orderIdToFind = currentOrderId || recentOrder?.id || (typeof window !== 'undefined' ? localStorage.getItem('youngwol_latest_order_id') : '');
         if (!orderIdToFind) return;
@@ -2036,7 +2059,6 @@ export default function G60gyeDemoPage() {
         // 🛡️ [주문 소유권 검증] 로컬스토리지에서 비밀 토큰 추출
         const orderToken = typeof window !== 'undefined' ? (localStorage.getItem(`youngwol_order_token_${orderIdToFind}`) || '') : '';
         if (!orderToken) {
-          // 토큰이 없는 레거시 주문: 임의 인증 처리하지 않고 로컬 스토리지 데이터로 안전하게 유지
           return;
         }
 
@@ -2049,6 +2071,17 @@ export default function G60gyeDemoPage() {
             cache: 'no-store'
           });
 
+          if (res.status === 404) {
+            // 서버에서 이미 삭제/정리된 주문이면 로컬에서도 즉시 해제
+            localStorage.removeItem('youngwol_latest_order_id');
+            if (currentStep === 1) {
+              setRecentOrder(null);
+              setCurrentOrderState(null);
+              setCurrentOrderId('');
+            }
+            return;
+          }
+
           if (res.ok) {
             const json = await res.json();
             if (json.ok && json.order) {
@@ -2056,7 +2089,7 @@ export default function G60gyeDemoPage() {
               const dismissed: string[] = JSON.parse(localStorage.getItem('youngwol_dismissed_orders') || '[]');
 
               setMyOrders(prevList => {
-                return prevList
+                const updatedList = prevList
                   .filter(localOrd => !dismissed.includes(localOrd.id))
                   .map(localOrd => {
                     if (localOrd.id === statusUpdate.id) {
@@ -2070,9 +2103,22 @@ export default function G60gyeDemoPage() {
                     }
                     return localOrd;
                   });
+                try {
+                  localStorage.setItem('youngwol_live_orders', JSON.stringify(updatedList));
+                } catch {}
+                return updatedList;
               });
 
               if (dismissed.includes(orderIdToFind)) return;
+
+              // 주방에서 이미 완료(done) 처리된 주문이면 메인 메뉴(Step 1)에서 잔류 배너 즉시 제거
+              if (statusUpdate.status === 'done' && currentStep === 1) {
+                localStorage.removeItem('youngwol_latest_order_id');
+                setRecentOrder(null);
+                setCurrentOrderState(null);
+                setCurrentOrderId('');
+                return;
+              }
 
               setCurrentOrderState((prev: any) => ({
                 ...prev,
@@ -2111,7 +2157,7 @@ export default function G60gyeDemoPage() {
 
       syncStatus();
       window.addEventListener('storage', syncStatus);
-      const interval = setInterval(syncStatus, 1500);
+      const interval = setInterval(syncStatus, currentStep === 3 ? 1500 : 5000);
       return () => {
         window.removeEventListener('storage', syncStatus);
         clearInterval(interval);

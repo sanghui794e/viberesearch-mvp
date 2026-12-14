@@ -327,8 +327,15 @@ const menuList: Menu[] = [
     spicy: 0,
     prices: [
       { type: '후라이드', price: 12800 },
-      { type: '양념/호랑이/고추/간지', price: 13800 },
-      { type: '크크크/크랑이/매운맛', price: 14800 }
+      { type: '양념', price: 13800 },
+      { type: '호랑이', price: 13800 },
+      { type: '고추', price: 13800 },
+      { type: '간지', price: 13800 },
+      { type: '크크크', price: 14800 },
+      { type: '크랑이', price: 14800 },
+      { type: '하하핫', price: 14800 },
+      { type: '푸하핫', price: 14800 },
+      { type: '더매운고추', price: 14800 }
     ]
   },
   {
@@ -341,8 +348,15 @@ const menuList: Menu[] = [
     spicy: 0,
     prices: [
       { type: '후라이드', price: 12800 },
-      { type: '양념/호랑이/고추/간지', price: 13800 },
-      { type: '크크크/크랑이/매운맛', price: 14800 }
+      { type: '양념', price: 13800 },
+      { type: '호랑이', price: 13800 },
+      { type: '고추', price: 13800 },
+      { type: '간지', price: 13800 },
+      { type: '크크크', price: 14800 },
+      { type: '크랑이', price: 14800 },
+      { type: '하하핫', price: 14800 },
+      { type: '푸하핫', price: 14800 },
+      { type: '더매운고추', price: 14800 }
     ]
   },
   {
@@ -355,8 +369,15 @@ const menuList: Menu[] = [
     spicy: 0,
     prices: [
       { type: '후라이드', price: 12800 },
-      { type: '양념/호랑이/고추/간지', price: 13800 },
-      { type: '크크크/크랑이/매운맛', price: 14800 }
+      { type: '양념', price: 13800 },
+      { type: '호랑이', price: 13800 },
+      { type: '고추', price: 13800 },
+      { type: '간지', price: 13800 },
+      { type: '크크크', price: 14800 },
+      { type: '크랑이', price: 14800 },
+      { type: '하하핫', price: 14800 },
+      { type: '푸하핫', price: 14800 },
+      { type: '더매운고추', price: 14800 }
     ]
   },
 
@@ -627,7 +648,7 @@ const menuList: Menu[] = [
     id: 'sauce_spicy',
     name: '아매워소스',
     category: '소스',
-    description: '한 방울울 찍어 먹어도 땀이 쏙 나는 극강의 화끈 매운맛 디핑소스',
+    description: '한 방울 찍어 먹어도 땀이 쏙 나는 극강의 화끈 매운맛 디핑소스',
     image: '',
     spicy: 3,
     prices: [{ type: '1개', price: 1500 }]
@@ -1316,28 +1337,28 @@ export default function G60gyeDemoPage() {
             setMyOrders(validOrders);
 
             const latestId = localStorage.getItem('youngwol_latest_order_id');
+            const isActiveStatus = (st?: string) => st !== 'cancelled' && st !== 'done';
             if (latestId && !dismissed.includes(latestId)) {
               const found = validOrders.find((o: any) => o.id === latestId);
-              if (found) {
+              if (found && isActiveStatus(found.status)) {
                 setRecentOrder(found);
                 if (!currentOrderId) {
                   setCurrentOrderId(found.id);
                   setCurrentOrderState(found);
                 }
                 return;
+              } else if (found && found.status === 'done') {
+                localStorage.removeItem('youngwol_latest_order_id');
               }
-            } else {
-              // latestId가 없을 때는 취소된 주문을 띄우지 않고,
-              // 오직 활성 진행 중인 주문(대기/조리/완료)만 가져옴
-              const activeOrder = validOrders.find((o: any) => o.status !== 'cancelled');
-              if (activeOrder) {
-                setRecentOrder(activeOrder);
-                if (!currentOrderId) {
-                  setCurrentOrderId(activeOrder.id);
-                  setCurrentOrderState(activeOrder);
-                }
-                return;
+            }
+            const activeOrder = validOrders.find((o: any) => isActiveStatus(o.status));
+            if (activeOrder) {
+              setRecentOrder(activeOrder);
+              if (!currentOrderId) {
+                setCurrentOrderId(activeOrder.id);
+                setCurrentOrderState(activeOrder);
               }
+              return;
             }
           }
         }
@@ -1762,31 +1783,49 @@ export default function G60gyeDemoPage() {
   };
 
   useEffect(() => {
-    if (currentStep === 3) {
+    if (currentStep === 1 || currentStep === 3) {
       const syncStatus = async () => {
         const orderIdToFind = currentOrderId || recentOrder?.id || (typeof window !== 'undefined' ? localStorage.getItem('youngwol_latest_order_id') : '');
         if (!orderIdToFind) return;
 
         try {
-          const res = await fetch(`/api/orders?mode=live?t=${Date.now()}`, { cache: 'no-store' });
+          const res = await fetch(`/api/orders?mode=live&t=${Date.now()}`, { cache: 'no-store' });
           if (res.ok) {
             const json = await res.json();
             if (json.ok && Array.isArray(json.orders)) {
               const dismissed: string[] = JSON.parse(localStorage.getItem('youngwol_dismissed_orders') || '[]');
 
               setMyOrders(prevList => {
-                return prevList
+                const updatedList = prevList
                   .filter(localOrd => !dismissed.includes(localOrd.id))
                   .map(localOrd => {
                     const serverMatch = json.orders.find((so: any) => so.id === localOrd.id);
                     return serverMatch ? { ...localOrd, ...serverMatch } : localOrd;
                   });
+                try {
+                  localStorage.setItem('youngwol_live_orders', JSON.stringify(updatedList));
+                } catch {}
+                return updatedList;
               });
 
               if (dismissed.includes(orderIdToFind)) return;
 
               const found = json.orders.find((o: any) => o.id === orderIdToFind);
+              if (!found && currentStep === 1) {
+                localStorage.removeItem('youngwol_latest_order_id');
+                setRecentOrder(null);
+                setCurrentOrderState(null);
+                setCurrentOrderId('');
+                return;
+              }
               if (found) {
+                if (found.status === 'done' && currentStep === 1) {
+                  localStorage.removeItem('youngwol_latest_order_id');
+                  setRecentOrder(null);
+                  setCurrentOrderState(null);
+                  setCurrentOrderId('');
+                  return;
+                }
                 setCurrentOrderState(found);
                 setRecentOrder(found);
                 if (found.status === 'cancelled') {
@@ -1811,7 +1850,7 @@ export default function G60gyeDemoPage() {
 
       syncStatus();
       window.addEventListener('storage', syncStatus);
-      const interval = setInterval(syncStatus, 1500);
+      const interval = setInterval(syncStatus, currentStep === 3 ? 1500 : 5000);
       return () => {
         window.removeEventListener('storage', syncStatus);
         clearInterval(interval);
