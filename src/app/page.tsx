@@ -42,6 +42,8 @@ const faqs: FAQItem[] = [
 export default function LandingPage() {
   const [activeFaq, setActiveFaq] = useState<number | null>(null);
   const [formSubmitted, setFormSubmitted] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [sales, setSales] = useState<number>(5000000);
   const [conversion, setConversion] = useState<number>(30);
   const [formData, setFormData] = useState({
@@ -75,20 +77,47 @@ export default function LandingPage() {
     });
   };
 
-  const handleFormSubmit = (e: React.FormEvent) => {
+  const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formData.storeName || !formData.phone) {
+    if (submitting) return;
+    if (!formData.storeName.trim() || !formData.phone.trim()) {
       alert('매장명과 연락처를 입력해 주세요.');
       return;
     }
+
+    setSubmitting(true);
+    setSubmitError(null);
+
     try {
-      const existing = JSON.parse(localStorage.getItem('rewaveon_inquiries') || '[]');
-      existing.push({ ...formData, date: new Date().toISOString() });
-      localStorage.setItem('rewaveon_inquiries', JSON.stringify(existing));
+      const response = await fetch('/api/inquiries', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(formData),
+      });
+
+      const result = await response.json().catch(() => ({ ok: false }));
+      if (!response.ok || !result.ok) {
+        setSubmitError(
+          result.error || '접수 전송에 실패했습니다. 대표 직통 번호(010-6721-1156)로 연락해 주세요.'
+        );
+        return;
+      }
+
+      try {
+        const existing = JSON.parse(localStorage.getItem('rewaveon_inquiries') || '[]');
+        existing.push({ ...formData, date: new Date().toISOString() });
+        localStorage.setItem('rewaveon_inquiries', JSON.stringify(existing));
+      } catch {
+        // ignore localStorage error
+      }
+      setFormSubmitted(true);
     } catch {
-      // ignore
+      setSubmitError('네트워크 오류가 발생했습니다. 대표 직통 번호(010-6721-1156)로 연락해 주세요.');
+    } finally {
+      setSubmitting(false);
     }
-    setFormSubmitted(true);
   };
 
   return (
@@ -1131,12 +1160,20 @@ export default function LandingPage() {
                   />
                 </div>
 
+                {submitError && (
+                  <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-300 flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
+                    <span>{submitError}</span>
+                  </div>
+                )}
+
                 <button
                   type="submit"
-                  className="w-full h-12 bg-primary hover:bg-primary/95 text-primary-foreground font-black rounded-xl flex items-center justify-center gap-2 shadow-lg shadow-primary/25 transition-all text-sm mt-2"
+                  disabled={submitting}
+                  className="w-full h-12 bg-primary hover:bg-primary/95 disabled:opacity-60 disabled:cursor-not-allowed text-primary-foreground font-black rounded-xl flex items-center justify-center gap-2 shadow-lg shadow-primary/25 transition-all text-sm mt-2"
                 >
                   <Sparkles className="w-4 h-4" />
-                  <span>[ 30일 무료 체험 및 방문 세팅 신청하기 ]</span>
+                  <span>{submitting ? '[ 신청 내용을 전송하고 있습니다... ]' : '[ 30일 무료 체험 및 방문 세팅 신청하기 ]'}</span>
                 </button>
                 <p className="text-[11px] sm:text-xs text-slate-400 text-center pt-2">
                   ※ 30일 무료 체험 기간 종료 후 자동 유료 결제되지 않으며, 위약금이나 의무 사용 조건이 전혀 없습니다.
@@ -1227,7 +1264,7 @@ export default function LandingPage() {
                 상호: sanghui의 슬기로운생활 (서비스명: 리웨이브온 Rewaveon) | 대표자: 김상희 | 사업자등록번호: 226-06-69537
               </p>
               <p>
-                통신판매업신고: 제 2026-강원영월-0012호 | 개인정보관리책임자: 김상희 (sanghui794e@gmail.com)
+                통신판매업신고: 제 2026-강원영월-0012호 | 개인정보관리책임자: 김상희 (love4e794e@gmail.com)
               </p>
               <p>
                 사업장 소재지: 강원특별자치도 영월군 영월읍 하송안길 85 | 대표직통: 010-6721-1156 | 고객상담: 010-2513-1157 | 팩스: 033-375-1156
