@@ -115,28 +115,33 @@ export interface MenuItemRef {
   id: string;
   name: string;
   category: string;
+  parts?: string[];
 }
 
 const ALL_MENU_ITEMS: MenuItemRef[] = [
-  { id: 'ccc_gold', name: '크크크골드', category: '치킨' },
-  { id: 'chamjimal', name: '참지마라치킨', category: '치킨' },
-  { id: 'ccc', name: '크크크치킨', category: '치킨' },
-  { id: 'crang', name: '크랑이치킨', category: '치킨' },
-  { id: 'horang', name: '호랑이치킨', category: '치킨' },
-  { id: 'gochu', name: '고추치킨', category: '치킨' },
-  { id: 'ganji', name: '간지치킨', category: '치킨' },
-  { id: 'fry', name: '후라이드치킨', category: '치킨' },
-  { id: 'yangnyeom', name: '옛날양념치킨', category: '치킨' },
-  { id: 'more_gochu', name: '더매운고추치킨', category: '치킨' },
-  { id: 'hahahat', name: '하하핫치킨', category: '치킨' },
-  { id: 'puhahat', name: '푸하핫치킨', category: '치킨' },
-  { id: 'zuran', name: '쯔란콤보 / 순살', category: '치킨' },
-  { id: 'half_custom', name: '내 맘대로 반반치킨', category: '반반치킨' },
-  { id: 'half_fry_yang', name: '후라이드 반 + 양념 반', category: '반반치킨' },
-  { id: 'ccc_crang_half', name: '크크크 반 + 크랑이 반', category: '반반치킨' },
+  { id: 'ccc_gold', name: '크크크골드', category: '치킨', parts: ['뼈', '순살', '윙봉', '콤보'] },
+  { id: 'chamji_mara', name: '참지마라치킨', category: '치킨', parts: ['뼈', '순살', '윙봉', '콤보'] },
+  { id: 'ccc', name: '크크크치킨', category: '치킨', parts: ['뼈', '순살', '윙봉', '콤보'] },
+  { id: 'crang', name: '크랑이치킨', category: '치킨', parts: ['뼈', '순살', '윙봉', '콤보'] },
+  { id: 'horang', name: '호랑이치킨', category: '치킨', parts: ['뼈', '순살', '윙봉', '콤보'] },
+  { id: 'gochu', name: '고추치킨', category: '치킨', parts: ['뼈', '순살', '윙봉', '콤보'] },
+  { id: 'ganji', name: '간지치킨', category: '치킨', parts: ['뼈', '순살', '윙봉', '콤보'] },
+  { id: 'fry', name: '후라이드치킨', category: '치킨', parts: ['뼈', '순살', '윙봉', '콤보'] },
+  { id: 'yangnyeom', name: '옛날양념치킨', category: '치킨', parts: ['뼈', '순살', '윙봉', '콤보'] },
+  { id: 'more_gochu', name: '더매운고추치킨', category: '치킨', parts: ['뼈', '순살', '윙봉', '콤보'] },
+  { id: 'hahahat', name: '하하핫치킨', category: '치킨', parts: ['뼈', '순살', '윙봉', '콤보'] },
+  { id: 'puhahat', name: '푸하핫치킨', category: '치킨', parts: ['뼈', '순살', '윙봉', '콤보'] },
+  { id: 'zuran', name: '쯔란콤보 / 순살', category: '치킨', parts: ['순살', '윙봉', '콤보'] },
+  { id: 'half_custom', name: '내 맘대로 반반치킨', category: '반반치킨', parts: ['뼈', '순살', '윙봉', '콤보'] },
+  { id: 'half_fry_yang', name: '후라이드 반 + 양념 반', category: '반반치킨', parts: ['뼈', '순살', '윙봉', '콤보'] },
+  { id: 'ccc_crang_half', name: '크크크 반 + 크랑이 반', category: '반반치킨', parts: ['뼈', '순살', '윙봉', '콤보'] },
+  { id: 'ccc_gold_half', name: '크크크 반 + 크크크 골드 반', category: '반반치킨', parts: ['뼈', '순살', '윙봉', '콤보'] },
   { id: 'set_cheeseball', name: '치즈볼엔 순살', category: '순살세트' },
   { id: 'set_menbosha', name: '멘보샤엔 순살', category: '순살세트' },
   { id: 'set_tteokbokki', name: '떡볶이엔 순살', category: '순살세트' },
+  { id: 'part_ccc_gold_wing', name: '크크크 골드 (윙)', category: '부분육' },
+  { id: 'part_ccc_gold_bong', name: '크크크 골드 (봉)', category: '부분육' },
+  { id: 'part_ccc_gold_leg', name: '크크크 골드 (다리)', category: '부분육' },
   { id: 'part_wing15', name: '윙만 15조각', category: '부분육' },
   { id: 'part_bong15', name: '봉만 15조각', category: '부분육' },
   { id: 'part_leg12', name: '다리 12조각', category: '부분육' },
@@ -3637,38 +3642,107 @@ export default function KitchenDashboardPage() {
                     </div>
                   </div>
 
+                  {/* 부위별 일괄 품절 스위치 (뼈 / 순살 / 윙봉 / 콤보) */}
+                  <div className="p-2.5 rounded-xl bg-[#140b09] border border-[#3d2c27] flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-[11px] font-black text-amber-400">
+                      🦴 부위별 일괄 품절 (치킨·반반 공통):
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {['뼈', '순살', '윙봉', '콤보'].map((part) => {
+                        const partKey = `__part__:${part}`;
+                        const isPartOut = tempSoldOutMenuIds.includes(partKey);
+                        return (
+                          <button
+                            key={part}
+                            type="button"
+                            onClick={() => {
+                              if (isPartOut) {
+                                setTempSoldOutMenuIds(tempSoldOutMenuIds.filter(id => id !== partKey));
+                              } else {
+                                setTempSoldOutMenuIds([...tempSoldOutMenuIds, partKey]);
+                              }
+                            }}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-all border ${
+                              isPartOut
+                                ? 'bg-rose-600 border-rose-400 text-white shadow'
+                                : 'bg-[#1c1310] border-[#3d2c27] text-slate-300 hover:border-amber-500/50'
+                            }`}
+                          >
+                            {part} {isPartOut ? '🔴 품절' : '🟢 판매'}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   <div className="max-h-60 overflow-y-auto divide-y divide-[#2d1d19] border border-[#3d2c27] rounded-xl bg-[#140b09]">
                     {ALL_MENU_ITEMS
                       .filter(m => soldOutCategoryFilter === 'all' || m.category === soldOutCategoryFilter)
                       .map((menu) => {
                         const isSoldOut = tempSoldOutMenuIds.includes(menu.id);
                         return (
-                          <div key={menu.id} className="p-2.5 flex items-center justify-between hover:bg-[#1f1715] transition-colors">
-                            <div className="flex items-center gap-2">
-                              <span className="text-[10px] bg-[#1c1310] px-1.5 py-0.5 rounded border border-[#3d2c27] text-slate-400">
-                                {menu.category}
-                              </span>
-                              <span className={`font-bold ${isSoldOut ? 'line-through text-slate-500' : 'text-white'}`}>
-                                {menu.name}
-                              </span>
+                          <div key={menu.id} className="p-2.5 flex flex-col gap-2 hover:bg-[#1f1715] transition-colors">
+                            <div className="flex items-center justify-between">
+                              <div className="flex items-center gap-2">
+                                <span className="text-[10px] bg-[#1c1310] px-1.5 py-0.5 rounded border border-[#3d2c27] text-slate-400">
+                                  {menu.category}
+                                </span>
+                                <span className={`font-bold ${isSoldOut ? 'line-through text-slate-500' : 'text-white'}`}>
+                                  {menu.name}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (isSoldOut) {
+                                    setTempSoldOutMenuIds(tempSoldOutMenuIds.filter(id => id !== menu.id));
+                                  } else {
+                                    setTempSoldOutMenuIds([...tempSoldOutMenuIds, menu.id]);
+                                  }
+                                }}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-all ${
+                                  isSoldOut
+                                    ? 'bg-rose-600 hover:bg-rose-500 text-white shadow'
+                                    : 'bg-emerald-950/60 hover:bg-emerald-900 border border-emerald-600/40 text-emerald-300'
+                                }`}
+                              >
+                                {isSoldOut ? '🔴 전체 품절' : '🟢 판매 중'}
+                              </button>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (isSoldOut) {
-                                  setTempSoldOutMenuIds(tempSoldOutMenuIds.filter(id => id !== menu.id));
-                                } else {
-                                  setTempSoldOutMenuIds([...tempSoldOutMenuIds, menu.id]);
-                                }
-                              }}
-                              className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-all ${
-                                isSoldOut
-                                  ? 'bg-rose-600 hover:bg-rose-500 text-white shadow'
-                                  : 'bg-emerald-950/60 hover:bg-emerald-900 border border-emerald-600/40 text-emerald-300'
-                              }`}
-                            >
-                              {isSoldOut ? '🔴 품절 중' : '🟢 판매 중'}
-                            </button>
+                            {menu.parts && menu.parts.length > 0 && !isSoldOut && (
+                              <div className="flex items-center gap-1.5 flex-wrap pl-1">
+                                <span className="text-[10px] text-slate-500 mr-1">부위별:</span>
+                                {menu.parts.map((part) => {
+                                  const menuPartKey = `${menu.id}:${part}`;
+                                  const isGlobalPartOut = tempSoldOutMenuIds.includes(`__part__:${part}`);
+                                  const isMenuPartOut = tempSoldOutMenuIds.includes(menuPartKey);
+                                  const activeOut = isGlobalPartOut || isMenuPartOut;
+                                  return (
+                                    <button
+                                      key={part}
+                                      type="button"
+                                      disabled={isGlobalPartOut}
+                                      onClick={() => {
+                                        if (isMenuPartOut) {
+                                          setTempSoldOutMenuIds(tempSoldOutMenuIds.filter(id => id !== menuPartKey));
+                                        } else {
+                                          setTempSoldOutMenuIds([...tempSoldOutMenuIds, menuPartKey]);
+                                        }
+                                      }}
+                                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition-all border ${
+                                        isGlobalPartOut
+                                          ? 'bg-rose-950/60 border-rose-800 text-rose-300 opacity-75 cursor-not-allowed'
+                                          : activeOut
+                                          ? 'bg-rose-600/90 border-rose-400 text-white'
+                                          : 'bg-[#1c1310] border-[#3d2c27] text-slate-300 hover:border-slate-500'
+                                      }`}
+                                    >
+                                      {part} {isGlobalPartOut ? '(일괄품절)' : activeOut ? '🔴' : ''}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
                           </div>
                         );
                       })}

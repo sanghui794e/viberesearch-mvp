@@ -254,7 +254,7 @@ const menuList: Menu[] = [
     id: 'half_custom',
     name: '내 맘대로 반반치킨 (맛 선택)',
     category: '반반치킨',
-    description: '내가 원하는 2가지 맛을 반반씩 조합! (※ 쯔란, 크크크, 크랑이, 참지마라는 조리법상 일반 반반 제외)',
+    description: '내가 원하는 2가지 맛을 반반씩 조합! (※ 쯔란, 크크크, 크랑이, 크크크 골드, 참지마라는 조리법상 일반 반반 제외)',
     image: 'https://youngwol-chicken.co.kr/uploads/20260606165830_caee4102.jpg',
     tag: '자유 조합',
     spicy: 1,
@@ -294,6 +294,21 @@ const menuList: Menu[] = [
       { type: '순살', price: 27900 },
       { type: '윙봉', price: 28500 },
       { type: '콤보', price: 28500 }
+    ]
+  },
+  {
+    id: 'ccc_gold_half',
+    name: '크크크 반 + 크크크 골드 반',
+    category: '반반치킨',
+    description: '★단독 공식 반반★ 극강의 바삭함 크크크 반 + 황금치즈가루 크크크 골드 반! (두 메뉴 전용 반반)',
+    image: '/ccc_gold_bone.jpg',
+    tag: '골드 반반',
+    spicy: 0,
+    prices: [
+      { type: '뼈', price: 27900 },
+      { type: '순살', price: 28900 },
+      { type: '윙봉', price: 29500 },
+      { type: '콤보', price: 29500 }
     ]
   },
 
@@ -1133,10 +1148,11 @@ export default function G60gyeDemoPage() {
           { id: 'crang', type: '뼈' }
         ];
       } else if (query.includes("반반")) {
-        text = "🔄 두 가지 맛을 한 번에! '내 맘대로 반반치킨' 혹은 '후라이드 반 + 양념 반'을 만나보세요!\n(※ 크크크와 크랑이는 조리법상 서로하고만 반반이 가능하여 단독 메뉴 '크크크 반 + 크랑이 반'으로 준비되어 있습니다)";
+        text = "🔄 두 가지 맛을 한 번에! '내 맘대로 반반치킨' 혹은 '후라이드 반 + 양념 반'을 만나보세요!\n(※ 크크크 계열 반반은 전용 메뉴 '크크크 반 + 크랑이 반', '크크크 반 + 크크크 골드 반'으로 준비되어 있습니다)";
         recommendedSpecs = [
           { id: 'half_fry_yang', type: '뼈' },
-          { id: 'ccc_crang_half', type: '뼈' }
+          { id: 'ccc_crang_half', type: '뼈' },
+          { id: 'ccc_gold_half', type: '뼈' }
         ];
       } else if (query.includes("세트") || query.includes("순살 세트") || query.includes("순살세트")) {
         text = "🍱 치킨과 인기 사이드를 한 번에! 가성비 최고의 '순살 세트 3종'!\n쫀득 치즈볼이 함께하는 '치즈볼엔 순살', 바삭한 '멘보샤엔 순살', 매콤달콤 '떡볶이엔 순살' 세트 중 원하시는 구성을 선택해 보세요.";
@@ -1200,11 +1216,32 @@ export default function G60gyeDemoPage() {
     addRecommendedToCart([spec]);
   };
 
+  const isPartSoldOut = (menu: Menu, partType: string): boolean => {
+    const soldOutIds = storeSettings.soldOutMenuIds || [];
+    if (soldOutIds.includes(menu.id)) return true;
+    if (menu.category === '치킨' || menu.category === '반반치킨') {
+      if (soldOutIds.includes(`__part__:${partType}`)) return true;
+      if (soldOutIds.includes(`${menu.id}:${partType}`)) return true;
+    }
+    return false;
+  };
+
+  const getActiveAvailableType = (menu: Menu): string => {
+    const chosen = selectedTypes[menu.id];
+    if (chosen && !isPartSoldOut(menu, chosen)) return chosen;
+    const firstAvailable = menu.prices.find(p => !isPartSoldOut(menu, p.type));
+    return firstAvailable ? firstAvailable.type : (chosen || menu.prices[0].type);
+  };
+
   // 일반 치킨 장바구니 추가 (0.4초 동일 메뉴 오터치 방어)
   const addMenuToCart = (menu: Menu) => {
     if (shouldBlockRapidTouch(`add:${menu.id}`, 400)) return;
     pendingRequestIdRef.current = '';
+    if (storeSettings.soldOutMenuIds?.includes(menu.id)) return;
     if (menu.isHalfAndHalf) {
+      const firstHalfPart = ['뼈', '순살', '윙봉', '콤보'].find(t => !isPartSoldOut(menu, t));
+      if (!firstHalfPart) return;
+      if (isPartSoldOut(menu, halfType)) setHalfType(firstHalfPart);
       setShowHalfModal(true);
       return;
     }
@@ -1235,7 +1272,8 @@ export default function G60gyeDemoPage() {
       return;
     }
 
-    const activeType = selectedTypes[menu.id] || menu.prices[0].type;
+    const activeType = getActiveAvailableType(menu);
+    if (isPartSoldOut(menu, activeType)) return;
     const priceOpt = menu.prices.find(p => p.type === activeType) || menu.prices[0];
     
     const updatedCart = [...cart];
@@ -1262,6 +1300,7 @@ export default function G60gyeDemoPage() {
     if (shouldBlockRapidTouch('add:half_custom', 400)) return;
     pendingRequestIdRef.current = '';
     const halfMenu = menuList.find(m => m.id === 'half_custom')!;
+    if (isPartSoldOut(halfMenu, halfType)) return;
     const price = calculateHalfPrice(halfFlavor1, halfFlavor2, halfType);
     const detailStr = `[반반] ${halfFlavor1} 반 + ${halfFlavor2} 반 (${halfType})`;
 
@@ -2689,8 +2728,10 @@ export default function G60gyeDemoPage() {
               {/* Menu Cards */}
               <div className="space-y-4">
                 {filteredMenuList.map((menu) => {
-                  const isSoldOut = storeSettings.soldOutMenuIds?.includes(menu.id);
-                  const activeType = selectedTypes[menu.id] || menu.prices[0].type;
+                  const hasPartOption = menu.category === '치킨' || menu.category === '반반치킨';
+                  const allPartsSoldOut = hasPartOption && menu.prices.every(p => isPartSoldOut(menu, p.type));
+                  const isSoldOut = Boolean(storeSettings.soldOutMenuIds?.includes(menu.id)) || allPartsSoldOut;
+                  const activeType = getActiveAvailableType(menu);
                   let activePrice = menu.prices.find(p => p.type === activeType)?.price || menu.prices[0].price;
 
                   if (menu.isBonelessSet) {
@@ -2759,7 +2800,11 @@ export default function G60gyeDemoPage() {
                               </span>
                             ) : menu.isHalfAndHalf ? (
                               <button
-                                onClick={() => setShowHalfModal(true)}
+                                onClick={() => {
+                                  const firstHalfPart = ['뼈', '순살', '윙봉', '콤보'].find(t => !isPartSoldOut(menu, t));
+                                  if (firstHalfPart && isPartSoldOut(menu, halfType)) setHalfType(firstHalfPart);
+                                  setShowHalfModal(true);
+                                }}
                                 className="h-8 px-3.5 bg-[#f39c12] hover:bg-[#e67e22] text-[#1a1210] font-black rounded-xl flex items-center gap-1 transition-all text-[11px] shadow"
                               >
                                 <span>맛 선택 & 담기 🔄</span>
@@ -2801,20 +2846,24 @@ export default function G60gyeDemoPage() {
                           </span>
                           <div className="flex gap-1.5">
                             {menu.prices.map((opt) => {
-                              const isSelected = activeType === opt.type;
+                              const optSoldOut = isPartSoldOut(menu, opt.type);
+                              const isSelected = !optSoldOut && activeType === opt.type;
                               const diff = opt.price - menu.prices[0].price;
                               return (
                                 <button
                                   key={opt.type}
                                   type="button"
-                                  onClick={() => setSelectedTypes(prev => ({ ...prev, [menu.id]: opt.type }))}
+                                  disabled={optSoldOut}
+                                  onClick={() => !optSoldOut && setSelectedTypes(prev => ({ ...prev, [menu.id]: opt.type }))}
                                   className={`px-3 py-1 rounded-full text-[11px] font-black transition-all border shrink-0 ${
-                                    isSelected
+                                    optSoldOut
+                                      ? 'border-rose-900/60 bg-rose-950/40 text-rose-400/70 line-through cursor-not-allowed'
+                                      : isSelected
                                       ? 'border-[#f39c12] text-[#f39c12] bg-[#f39c12]/15 shadow-sm'
                                       : 'border-[#3d2c27] bg-[#161211] text-slate-200 hover:border-slate-600'
                                   }`}
                                 >
-                                  {opt.type} (+{diff.toLocaleString()}원)
+                                  {opt.type} {optSoldOut ? '(품절)' : `(+${diff.toLocaleString()}원)`}
                                 </button>
                               );
                             })}
@@ -4282,8 +4331,8 @@ export default function G60gyeDemoPage() {
                   <span>🔄 내 맘대로 반반치킨 만들기</span>
                 </h3>
                 <p className="text-[10px] text-slate-400 leading-snug">
-                  ※ 쯔란, 크크크, 크랑이, 참지마라는 조리법상 일반 반반에 포함되지 않습니다.<br />
-                  (크크크와 크랑이는 전용 메뉴인 <strong>'크크크 반 + 크랑이 반'</strong>을 이용해 주세요)
+                  ※ 쯔란, 크크크, 크랑이, 크크크 골드, 참지마라는 조리법상 일반 반반에 포함되지 않습니다.<br />
+                  (크크크 계열은 전용 메뉴 <strong>'크크크 반 + 크랑이 반'</strong>, <strong>'크크크 반 + 크크크 골드 반'</strong>을 이용해 주세요)
                 </p>
               </div>
 
@@ -4344,20 +4393,27 @@ export default function G60gyeDemoPage() {
                     { type: '순살', diff: '+1,000원' },
                     { type: '윙봉', diff: '+1,600원' },
                     { type: '콤보', diff: '+1,600원' }
-                  ].map(p => (
-                    <button
-                      key={p.type}
-                      type="button"
-                      onClick={() => setHalfType(p.type)}
-                      className={`py-1.5 px-1 rounded-full text-[10px] font-black transition-all border text-center ${
-                        halfType === p.type
-                          ? 'bg-[#f39c12]/20 border-[#f39c12] text-[#f39c12] shadow'
-                          : 'bg-[#140b09] text-slate-300 border-[#3d2c27] hover:border-slate-600'
-                      }`}
-                    >
-                      {p.type} ({p.diff})
-                    </button>
-                  ))}
+                  ].map(p => {
+                    const halfMenuRef = menuList.find(m => m.id === 'half_custom')!;
+                    const partSoldOut = isPartSoldOut(halfMenuRef, p.type);
+                    return (
+                      <button
+                        key={p.type}
+                        type="button"
+                        disabled={partSoldOut}
+                        onClick={() => !partSoldOut && setHalfType(p.type)}
+                        className={`py-1.5 px-1 rounded-full text-[10px] font-black transition-all border text-center ${
+                          partSoldOut
+                            ? 'bg-rose-950/40 border-rose-900/60 text-rose-400/70 line-through cursor-not-allowed'
+                            : halfType === p.type
+                            ? 'bg-[#f39c12]/20 border-[#f39c12] text-[#f39c12] shadow'
+                            : 'bg-[#140b09] text-slate-300 border-[#3d2c27] hover:border-slate-600'
+                        }`}
+                      >
+                        {p.type} {partSoldOut ? '(품절)' : `(${p.diff})`}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
